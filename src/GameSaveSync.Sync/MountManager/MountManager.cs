@@ -147,7 +147,7 @@ public sealed class MountManager
                          && Directory.EnumerateFileSystemEntries(gamePath).Any();
         if (hadContent)
         {
-            Directory.Move(gamePath, staging);
+            MoveDirectory(gamePath, staging);
             try
             {
                 if (!Directory.Exists(profileTarget))
@@ -214,6 +214,95 @@ public sealed class MountManager
                 Directory.Move(entry, target);
             else
                 File.Move(entry, target, overwrite: false);
+        }
+    }
+
+    /// <summary>
+    /// 把目录搬到目标位置。<paramref name="destination"/> 必须与源目录不重叠。
+    /// <para>
+    /// 同卷直接改名（原子、零拷贝）。跨卷时 <see cref="Directory.Move(string, string)"/>
+    /// 会抛「Source and destination path must have identical roots」——游戏存档常在 D:/G: 等盘，
+    /// 而档案物理根在 %LOCALAPPDATA%（C:），因此退化为「复制 → 指纹校验 → 删除源」。
+    /// 复制期间源目录始终完好；只有校验通过后才删除源。
+    /// </para>
+    /// </summary>
+    private static void MoveDirectory(string source, string destination)
+    {
+        if (IsSameVolume(source, destination))
+        {
+            Directory.Move(source, destination);
+            return;
+        }
+
+        try
+        {
+            CopyDirectory(source, destination);
+        }
+        catch
+        {
+            // 复制阶段源目录未被改动，可以安全丢弃半成品副本
+            TryDeleteDirectory(destination);
+            throw;
+        }
+
+        var sourceFingerprint = ContentFingerprint.Compute(source);
+        var copyFingerprint = ContentFingerprint.Compute(destination);
+        if (!string.Equals(sourceFingerprint, copyFingerprint, StringComparison.OrdinalIgnoreCase))
+        {
+            TryDeleteDirectory(destination);
+            throw new IOException(
+                $"跨卷接管复制校验失败，已放弃副本并保留原目录：{source} → {destination}");
+        }
+
+        try
+        {
+            Directory.Delete(source, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"跨卷接管已复制到 {destination}，但删除原目录失败，原目录可能残留部分文件，请手动检查：{source}",
+                ex);
+        }
+    }
+
+    private static bool IsSameVolume(string source, string destination)
+        => string.Equals(
+            Path.GetPathRoot(Path.GetFullPath(source)),
+            Path.GetPathRoot(Path.GetFullPath(destination)),
+            StringComparison.OrdinalIgnoreCase);
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+        };
+
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", options))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+
+        foreach (var file in Directory.EnumerateFiles(source, "*", options))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: false);
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(ex, "清理临时目录失败：{Path}", path);
         }
     }
 
