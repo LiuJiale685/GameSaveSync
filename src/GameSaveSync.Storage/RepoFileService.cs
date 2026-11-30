@@ -131,6 +131,74 @@ public sealed class RepoFileService
         return result;
     }
 
+    // ---------- 玩家身份（docs/多用户方案.md §5.1） ----------
+
+    /// <summary>读取玩家身份文件；不存在返回 null。</summary>
+    public async Task<PlayerInfo?> TryReadPlayerAsync(
+        string playerId, CancellationToken cancellationToken = default)
+    {
+        var key = RepoPaths.PlayerKey(playerId);
+        if (!await _store.ExistsAsync(key, cancellationToken).ConfigureAwait(false))
+            return null;
+
+        await using var stream = await _store.OpenReadAsync(key, cancellationToken).ConfigureAwait(false);
+        using var reader = new StreamReader(stream);
+        var json = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        return RepoJson.Deserialize<PlayerInfo>(json);
+    }
+
+    /// <summary>写入玩家身份文件（覆盖更新，后写者胜）。</summary>
+    public async Task WritePlayerAsync(PlayerInfo player, CancellationToken cancellationToken = default)
+    {
+        var bytes = RepoJson.SerializeUtf8(player);
+        await using var stream = new MemoryStream(bytes);
+        await _store.PutMutableAsync(
+            RepoPaths.PlayerKey(player.PlayerId), stream, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 获取或创建玩家身份文件，并登记一个仓库游戏键（create-if-absent 语义 + 幂等追加）。
+    /// 并发写入时以仓库中已有内容为准，避免网盘多设备同时写造成记录丢失。
+    /// </summary>
+    public async Task<PlayerInfo> EnsurePlayerGameAsync(
+        string playerId,
+        string displayName,
+        string repoGameId,
+        string logicalGameKey,
+        string gameName,
+        CancellationToken cancellationToken = default)
+    {
+        var player = await TryReadPlayerAsync(playerId, cancellationToken).ConfigureAwait(false);
+        var changed = false;
+        if (player is null)
+        {
+            player = new PlayerInfo
+            {
+                PlayerId = playerId,
+                DisplayName = displayName,
+                CreatedAtUtc = UtcClock.Now(),
+            };
+            changed = true;
+        }
+
+        if (!player.Games.Any(g =>
+                string.Equals(g.RepoGameId, repoGameId, StringComparison.OrdinalIgnoreCase)))
+        {
+            player.Games.Add(new PlayerGameEntry
+            {
+                RepoGameId = repoGameId,
+                LogicalGameKey = logicalGameKey,
+                Name = gameName,
+                AddedAtUtc = UtcClock.Now(),
+            });
+            changed = true;
+        }
+
+        if (changed)
+            await WritePlayerAsync(player, cancellationToken).ConfigureAwait(false);
+        return player;
+    }
+
     /// <summary>读取共享游戏设置（进程名等）；不存在返回 null。</summary>
     public async Task<SharedGameSettings?> ReadGameSettingsAsync(
         string gameId, CancellationToken cancellationToken = default)

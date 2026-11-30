@@ -30,10 +30,16 @@ public sealed class SqliteDatabase : IAsyncDisposable, IDisposable
 
     public string DbFilePath { get; }
 
-    public static string DefaultDatabasePath()
+    /// <summary>
+    /// 默认数据库路径：多档案后位于 profiles/&lt;profileId&gt;/state.db（docs/多用户方案.md §5.1）。
+    /// </summary>
+    /// <param name="profileId">档案 ID；为 null 时沿用老版本的 GameSaveSync/state.db。</param>
+    public static string DefaultDatabasePath(string? profileId = null)
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "GameSaveSync", "state.db");
+        return string.IsNullOrEmpty(profileId)
+            ? Path.Combine(localAppData, "GameSaveSync", "state.db")
+            : Path.Combine(localAppData, "GameSaveSync", "profiles", profileId, "state.db");
     }
 
     /// <summary>创建连接并确保库结构存在。</summary>

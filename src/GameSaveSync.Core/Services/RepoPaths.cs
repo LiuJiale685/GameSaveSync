@@ -48,6 +48,12 @@ public static partial class RepoPaths
 
     public static string DevicesPrefix => "devices/";
 
+    /// <summary>玩家身份文件（跨机器稳定，见 docs/多用户方案.md §5.1）。</summary>
+    public static string PlayerKey(string playerId)
+        => $"players/{NormalizeGuid(playerId)}.json";
+
+    public static string PlayersPrefix => "players/";
+
     public static string ObjectKey(string sha256)
         => $"objects/sha256/{sha256[..2]}/{sha256}";
 

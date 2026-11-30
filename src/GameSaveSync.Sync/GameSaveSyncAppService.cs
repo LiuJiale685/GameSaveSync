@@ -3,10 +3,13 @@ using GameSaveSync.Core.Interfaces;
 using GameSaveSync.Core.Models;
 using GameSaveSync.Core.Services;
 using GameSaveSync.Data;
+using GameSaveSync.Data.Profiles;
 using GameSaveSync.Data.Repositories;
 using GameSaveSync.Snapshot;
 using GameSaveSync.Storage;
 using GameSaveSync.Sync.ConflictResolver;
+using GameSaveSync.Sync.MountManager;
+using GameSaveSync.Sync.ProfileManager;
 using GameSaveSync.Sync.RestoreManager;
 using GameSaveSync.Sync.SyncEngine;
 using Serilog;
@@ -34,6 +37,12 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
     private readonly RestoreJournalRepository _journalRepo;
     private readonly PlaySessionRepository _playSessions;
     private readonly IGameProcessChecker _processChecker;
+    private readonly ProfileContext _profile;
+    private readonly MountManager.MountManager _mountManager = new();
+    private readonly MountRepository _mountRepository;
+    private readonly OwnerSwapJournalStore _swapJournals;
+    private readonly ProfileSwitcher _profileSwitcher;
+    private readonly string _savesRoot;
 
     private FolderRepositoryStore? _store;
     private RepoFileService? _repoFiles;
@@ -48,10 +57,19 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
 
     public GameSaveSyncAppService(
         SqliteDatabase db,
-        IGameProcessChecker processChecker)
+        IGameProcessChecker processChecker,
+        ProfileContext? profile = null,
+        ProfileStore? profileStore = null,
+        string? swapJournalDirectory = null)
     {
         _db = db;
         _processChecker = processChecker;
+        _profile = profile ?? ProfileContext.Legacy;
+        _savesRoot = profileStore?.GetProfileSavesDirectory(_profile.ProfileId)
+                     ?? Path.Combine(
+                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                         "GameSaveSync", "profiles", _profile.ProfileId, "saves");
+        _swapJournals = new OwnerSwapJournalStore(swapJournalDirectory);
         _deviceRepo = new DeviceRepository(db);
         _gameRepo = new GameRepository(db);
         _settings = new AppSettingsRepository(db);
@@ -60,7 +78,16 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
         _conflictRepo = new ConflictRepository(db);
         _journalRepo = new RestoreJournalRepository(db);
         _playSessions = new PlaySessionRepository(db);
+        _mountRepository = new MountRepository(db);
+        _profileSwitcher = new ProfileSwitcher(
+            _mountManager, _mountRepository, _swapJournals, _processChecker);
     }
+
+    /// <summary>当前档案上下文（玩家作用域 + 仓库游戏键推导）。</summary>
+    public ProfileContext Profile => _profile;
+
+    /// <summary>当前档案的存档物理根（junction 目标根）。</summary>
+    public string ProfileSavesRoot => _savesRoot;
 
     /// <summary>配置的仓库根目录（百度网盘同步目录下的 GameSaveVault 仓库路径）。</summary>
     public string? RepoPath => _repoPath;
@@ -71,21 +98,20 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
     /// <summary>
     /// 初始化：读取/创建本地数据库、设备身份、仓库。
     /// </summary>
-    /// <param name="repoRootPath">仓库根路径（同步目录内的 GameSaveVault 目录）。</param>
+    /// <param name="repoRootPath">
+    /// 仓库根路径（同步目录内的 GameSaveVault 目录）。
+    /// <para>
+    /// 多档案后仓库路径是机器级配置，存放在 profiles.json（docs/多用户方案.md §8），
+    /// 这里只负责绑定，不再写入各档案自己的 state.db——否则 A/B 可能指向不同仓库。
+    /// </para>
+    /// </param>
     public async Task InitializeAsync(string? repoRootPath, CancellationToken ct = default)
     {
         await _db.InitializeAsync(ct).ConfigureAwait(false);
         _device = await _deviceRepo.GetOrCreateDeviceAsync(ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(repoRootPath))
-            await _settings.SetAsync(AppSettingsRepository.RepoPathKey, repoRootPath, ct).ConfigureAwait(false);
-        else
-            repoRootPath = await _settings.GetAsync(AppSettingsRepository.RepoPathKey, ct).ConfigureAwait(false);
-
-        if (!string.IsNullOrWhiteSpace(repoRootPath))
-        {
             await BindRepositoryAsync(repoRootPath!, ct).ConfigureAwait(false);
-        }
     }
 
     /// <summary>绑定/切换仓库目录（方案 3.2：读取 repo.json 确认同一仓库；T19 校验 schema）。</summary>
@@ -101,11 +127,11 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
             repo = await repoFiles.InitializeRepoAsync(ct).ConfigureAwait(false);
         }
 
-        // 设备注册（create-if-absent）
+        // 设备注册（create-if-absent）；非默认档案在设备名后追加档案名，便于在仓库中区分
         await repoFiles.RegisterDeviceAsync(new DeviceRegistration
         {
             DeviceId = Device.DeviceId,
-            DeviceName = Device.DeviceName,
+            DeviceName = _profile.DecoratedDeviceName(Device.DeviceName),
             CreatedAtUtc = Device.CreatedAt,
         }, ct).ConfigureAwait(false);
 
@@ -131,6 +157,10 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
     // ---------- 游戏管理 ----------
 
     /// <summary>新建游戏（生成新 gameId 并创建共享 game.json，方案 4.3.1 第 4 步）。</summary>
+    /// <remarks>
+    /// 非默认档案：先生成逻辑游戏键，再按玩家作用域推导仓库游戏键（docs/多用户方案.md §5.1），
+    /// 本地 GameId 直接使用仓库游戏键，后续所有仓库读写无需再转换。
+    /// </remarks>
     public async Task<LocalGameConfig> CreateNewGameAsync(
         string name, string savePath,
         IReadOnlyList<string>? processNames = null,
@@ -138,8 +168,10 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
         CancellationToken ct = default)
     {
         EnsureRepoBound();
-        var gameId = Guid.NewGuid().ToString("D");
+        var logicalGameKey = Guid.NewGuid().ToString("D");
+        var gameId = _profile.ResolveRepoGameId(logicalGameKey);
         await _repoFiles!.EnsureGameAsync(gameId, name, null, ct).ConfigureAwait(false);
+        await RegisterPlayerGameAsync(gameId, logicalGameKey, name, ct).ConfigureAwait(false);
         var normalizedProcessNames = ProcessNameNormalizer.NormalizeAll(processNames ?? Array.Empty<string>());
 
         var config = new LocalGameConfig
@@ -157,14 +189,48 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
         return config;
     }
 
-    /// <summary>列出仓库中已有的共享游戏（设备绑定已有游戏，方案 4.3.1）。</summary>
-    public Task<IReadOnlyList<SharedGameInfo>> ListRepoGamesAsync(CancellationToken ct = default)
+    /// <summary>
+    /// 列出可绑定的仓库游戏。
+    /// <para>玩家作用域下只枚举本玩家名下登记的仓库游戏（docs/多用户方案.md §5.1）：
+    /// 全仓库扫描会让 B 看到并绑定到 A 的同一棵 DAG，击穿命名空间。</para>
+    /// </summary>
+    public async Task<IReadOnlyList<SharedGameInfo>> ListRepoGamesAsync(CancellationToken ct = default)
     {
         EnsureRepoBound();
-        return _repoFiles!.ListGamesAsync(ct);
+        if (!_profile.IsPlayerScoped)
+            return await _repoFiles!.ListGamesAsync(ct).ConfigureAwait(false);
+
+        var player = await _repoFiles!.TryReadPlayerAsync(_profile.PlayerId, ct).ConfigureAwait(false);
+        if (player is null || player.Games.Count == 0)
+            return Array.Empty<SharedGameInfo>();
+
+        var result = new List<SharedGameInfo>();
+        foreach (var entry in player.Games)
+        {
+            var game = await _repoFiles.ReadGameAsync(entry.RepoGameId, ct).ConfigureAwait(false);
+            if (game is not null)
+                result.Add(game);
+        }
+        return result;
+    }
+
+    /// <summary>把新建/绑定的游戏登记到玩家身份文件（玩家作用域下用于过滤绑定列表）。</summary>
+    private async Task RegisterPlayerGameAsync(
+        string repoGameId, string logicalGameKey, string gameName, CancellationToken ct)
+    {
+        if (!_profile.IsPlayerScoped)
+            return;
+        await _repoFiles!.EnsurePlayerGameAsync(
+            _profile.PlayerId,
+            _profile.DisplayName.Length > 0 ? _profile.DisplayName : Environment.MachineName,
+            repoGameId, logicalGameKey, gameName, ct).ConfigureAwait(false);
     }
 
     /// <summary>从仓库绑定已有游戏：复用共享 gameId（T17），映射本机 SavePath。</summary>
+    /// <remarks>
+    /// 玩家作用域下只允许绑定本玩家名下的仓库游戏（docs/多用户方案.md §5.1）：
+    /// 否则 B 直接绑到 A 的 DAG，命名空间失效。
+    /// </remarks>
     public async Task<LocalGameConfig> BindExistingGameAsync(
         string sharedGameId, string localName, string savePath,
         IReadOnlyList<string>? processNames = null,
@@ -172,6 +238,18 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
         CancellationToken ct = default)
     {
         EnsureRepoBound();
+        if (_profile.IsPlayerScoped)
+        {
+            var player = await _repoFiles!.TryReadPlayerAsync(_profile.PlayerId, ct).ConfigureAwait(false);
+            var owned = player?.Games.FirstOrDefault(g =>
+                string.Equals(g.RepoGameId, sharedGameId, StringComparison.OrdinalIgnoreCase));
+            if (owned is null)
+            {
+                throw new InvalidOperationException(
+                    $"仓库游戏 {sharedGameId} 不属于当前玩家，无法绑定。请使用“新建游戏”创建独立存档线。");
+            }
+        }
+
         var shared = await _repoFiles!.ReadGameAsync(sharedGameId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"仓库中不存在游戏 {sharedGameId}。");
 
@@ -223,6 +301,64 @@ public sealed class GameSaveSyncAppService : IAsyncDisposable
             await _gameRepo.AddOrUpdateGameAsync(game, ct).ConfigureAwait(false);
         }
         return games;
+    }
+
+    // ---------------- 档案多用户：挂载与切换（docs/多用户方案.md 第 3/4 步） ----------------
+
+    /// <summary>
+    /// 启动自检：回滚未完成的切换事务，并确保当前档案的游戏路径指向自己的存档根。
+    /// <para>
+    /// 返回需要在 UI 上征求用户确认后才能接管的路径（有内容但未受管的真实目录）。
+    /// </para>
+    /// </summary>
+    public async Task<IReadOnlyList<string>> InitializeProfileMountsAsync(CancellationToken ct = default)
+    {
+        var errors = _profileSwitcher.RecoverInProgressOnStartup();
+        foreach (var error in errors)
+            Log.Warning("启动回滚未完成：{Error}", error);
+
+        var games = await ListGamesWithSavePathAsync(ct).ConfigureAwait(false);
+        var result = _profileSwitcher.EnsureMounted(_profile, games, _savesRoot);
+        Log.Information("档案挂载自检：已挂载 {Mounted} 个，待确认 {Pending} 个。",
+            result.Mounted.Count, result.NeedsTakeOver.Count);
+        return result.NeedsTakeOver;
+    }
+
+    /// <summary>用户确认后，接管启动自检列出的存档目录并挂载。</summary>
+    public Task<IReadOnlyList<string>> TakeOverProfileMountsAsync(
+        IReadOnlyList<string> paths, CancellationToken ct = default)
+        => Task.Run(async () =>
+        {
+            var games = await ListGamesWithSavePathAsync(ct).ConfigureAwait(false);
+            return _profileSwitcher.TakeOverAndMount(_profile, games, _savesRoot, paths);
+        }, ct);
+
+    /// <summary>检查是否允许切换档案（游戏运行中 / 存在未完成事务 → 拒绝，§7.4）。</summary>
+    public async Task<ProfileSwitchBlocker?> CheckProfileSwitchAsync(CancellationToken ct = default)
+    {
+        var games = await ListGamesWithSavePathAsync(ct).ConfigureAwait(false);
+        return await _profileSwitcher.CheckAsync(games, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>切换前需要「首次接管」的存档目录（用于确认对话框明确告知用户）。</summary>
+    public async Task<IReadOnlyList<string>> GetPendingTakeOversAsync(CancellationToken ct = default)
+    {
+        var games = await ListGamesWithSavePathAsync(ct).ConfigureAwait(false);
+        return _profileSwitcher.FindPendingTakeOvers(games);
+    }
+
+    /// <summary>
+    /// 下线当前档案：首次接管 → 卸载全部挂载点。成功后调用方写入新当前档案并重启进程，
+    /// 由目标档案启动时的 <see cref="InitializeProfileMountsAsync"/> 完成按需挂载。
+    /// </summary>
+    public async Task<ProfileSwitchResult> PrepareProfileSwitchAsync(
+        string targetProfileId, bool confirmTakeOver, CancellationToken ct = default)
+    {
+        var games = await ListGamesWithSavePathAsync(ct).ConfigureAwait(false);
+        return await Task.Run(
+            () => _profileSwitcher.SwitchOffline(
+                _profile, games, _savesRoot, targetProfileId, confirmTakeOver), ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>更新本机游戏配置（名称、存档路径、进程名、可执行文件、自动化策略），并发布共享进程名。</summary>

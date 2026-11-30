@@ -1,10 +1,16 @@
 // GameSaveSync | By Jiale | Copyright (c) 2026 Jiale
+using System;
+using System.Collections.ObjectModel;
 using System.Threading.Tasks;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using GameSaveSync.Core.Models;
+using GameSaveSync.Data.Profiles;
 using GameSaveSync.Data.Repositories;
 using GameSaveSync.Desktop.Services;
 using GameSaveSync.Sync;
+using GameSaveSync.Sync.ProfileManager;
 
 namespace GameSaveSync.Desktop.ViewModels;
 
@@ -16,6 +22,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private readonly GameSaveSyncAppService _appService;
     private readonly AppSettingsRepository _settings;
     private readonly UpdateService _updateService;
+    private readonly ProfileStore _profileStore;
 
     // ---- 仓库绑定 ----
     [ObservableProperty] private string _repoPathInput = string.Empty;
@@ -32,6 +39,17 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     // ---- 开机自启动 ----
     [ObservableProperty] private bool _autoStartEnabled;
+
+    // ---- 档案（同一台电脑多用户，docs/多用户方案.md） ----
+    /// <summary>档案清单（含默认档案）。</summary>
+    public ObservableCollection<ProfileRecord> Profiles { get; } = new();
+
+    [ObservableProperty] private ProfileRecord? _selectedProfile;
+
+    /// <summary>新建档案的输入名称。</summary>
+    [ObservableProperty] private string _newProfileName = string.Empty;
+
+    [ObservableProperty] private string _currentProfileDisplay = "—";
 
     /// <summary>版本信息（“关于”卡片展示，By Jiale）。</summary>
     public string AppVersionDisplay { get; } =
@@ -61,12 +79,14 @@ public sealed partial class SettingsViewModel : ViewModelBase
         GameSaveSyncAppService appService,
         AppSettingsRepository settings,
         UpdateService updateService,
+        ProfileStore profileStore,
         IDialogService dialog)
         : base(dialog)
     {
         _appService = appService;
         _settings = settings;
         _updateService = updateService;
+        _profileStore = profileStore;
     }
 
     [RelayCommand]
@@ -93,6 +113,161 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _suppressTheme = false;
 
         await RefreshStatsAsync();
+        RefreshProfiles();
+    }
+
+    /// <summary>刷新档案列表（当前档案置顶选中）。</summary>
+    private void RefreshProfiles()
+    {
+        var file = _profileStore.Current;
+        if (file is null)
+            return;
+
+        Profiles.Clear();
+        foreach (var profile in file.Profiles)
+            Profiles.Add(profile);
+
+        var current = file.GetCurrent();
+        CurrentProfileDisplay = current is null
+            ? "—"
+            : $"{current.DisplayName}（{FormatUtil.ShortId(current.PlayerId)}）";
+        SelectedProfile = current;
+    }
+
+    /// <summary>
+    /// 新建档案：只创建配置与独立数据库目录，不移动任何存档文件（方案第 1 步）。
+    /// </summary>
+    [RelayCommand]
+    private async Task AddProfileAsync()
+    {
+        var name = NewProfileName?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            Dialog.Error("请填写档案名称，例如“小明”。");
+            return;
+        }
+
+        ProfileRecord? created = null;
+        var ok = await RunBusyAsync(
+            () =>
+            {
+                created = _profileStore.AddProfile(name, Guid.NewGuid().ToString("D"));
+                return Task.CompletedTask;
+            },
+            "正在创建档案…");
+        if (!ok || created is null)
+            return;
+
+        NewProfileName = string.Empty;
+        RefreshProfiles();
+        Dialog.Info(
+            $"已创建档案“{created.DisplayName}”。\n\n" +
+            "切换后该档案的游戏列表、同步历史与存档目录均独立，且不会看到其他档案的数据。\n" +
+            "建议在游戏全部退出后再执行切换。");
+    }
+
+    /// <summary>
+    /// 切换档案（docs/多用户方案.md §7）：运行中拒绝 → 首次接管确认 → 卸载当前全部挂载点
+    /// → 写入新当前档案 → 重启进程；目标档案启动时按需挂载。
+    /// </summary>
+    [RelayCommand]
+    private async Task SwitchProfileAsync()
+    {
+        var target = SelectedProfile;
+        if (target is null)
+        {
+            Dialog.Error("请先选择要切换到的档案。");
+            return;
+        }
+
+        var file = _profileStore.Current;
+        if (file is not null
+            && string.Equals(file.CurrentProfileId, target.ProfileId, StringComparison.OrdinalIgnoreCase))
+        {
+            Dialog.Info("当前已在该档案下，无需切换。");
+            return;
+        }
+
+        // 1) 硬拒绝条件：游戏运行中 / 存在未完成事务 —— 明确报错，不静默降级
+        ProfileSwitchBlocker? blocker = null;
+        var checkedOk = await RunBusyAsync(
+            async () => blocker = await _appService.CheckProfileSwitchAsync(),
+            "正在检查是否可切换…");
+        if (!checkedOk)
+            return;
+        if (blocker is not null)
+        {
+            Dialog.Error($"无法切换档案：{blocker.Reason}");
+            return;
+        }
+
+        // 2) 首次接管告知：会真实移动一次现有存档
+        IReadOnlyList<string> takeOvers = Array.Empty<string>();
+        var pendingOk = await RunBusyAsync(
+            async () => takeOvers = await _appService.GetPendingTakeOversAsync(),
+            "正在检查存档目录…");
+        if (!pendingOk)
+            return;
+
+        var confirmTakeOver = false;
+        if (takeOvers.Count > 0)
+        {
+            var detail = string.Join("\n", takeOvers.Select(p => "  • " + p));
+            if (!Dialog.Confirm(
+                    $"切换到档案“{target.DisplayName}”前，需要先接管以下存档目录：\n{detail}\n\n" +
+                    "接管会把现有存档移动进当前档案的独立目录，并在原路径建立链接（只移动这一次，之后切换不再复制）。\n\n" +
+                    "继续切换吗？",
+                    "接管存档目录"))
+                return;
+            confirmTakeOver = true;
+        }
+
+        if (!Dialog.Confirm(
+                $"切换到档案“{target.DisplayName}”？\n\n" +
+                "应用会先卸载当前档案的全部存档链接，然后重启并使用目标档案的独立配置与存档。\n" +
+                "切换期间请勿启动游戏。",
+                "切换档案"))
+            return;
+
+        // 3) 离线：接管（如需）+ 卸载全部挂载点
+        ProfileSwitchResult? switchResult = null;
+        var ok = await RunBusyAsync(
+            async () => switchResult = await _appService.PrepareProfileSwitchAsync(
+                target.ProfileId, confirmTakeOver),
+            "正在卸载当前档案的存档链接…");
+        if (!ok)
+            return;
+        if (switchResult is { Success: false })
+        {
+            Dialog.Error(switchResult.Error ?? "切换失败。");
+            return;
+        }
+
+        // 4) 切换当前档案并重启（换 DB、换 Mutex，目标档案启动时挂载）
+        var setOk = await RunBusyAsync(
+            () =>
+            {
+                _profileStore.SetCurrent(target.ProfileId);
+                return Task.CompletedTask;
+            },
+            "正在切换档案…");
+        if (!setOk)
+            return;
+
+        RestartApplication();
+    }
+
+    /// <summary>重启当前进程：以相同参数重新启动并退出当前实例。</summary>
+    private static void RestartApplication()
+    {
+        var exe = Environment.ProcessPath
+            ?? throw new InvalidOperationException("无法确定当前程序路径，请手动重新启动。");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = true,
+        });
+        Application.Current.Shutdown();
     }
 
     [RelayCommand]
@@ -133,9 +308,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         var ok = await RunBusyAsync(async () =>
         {
-            // 绑定仓库并把路径持久化到本地设置（下次启动 InitializeAsync 会自动绑定）
+            // 绑定仓库并把路径持久化为机器级配置（profiles.json，见 docs/多用户方案.md §8）
             await _appService.BindRepositoryAsync(path);
-            await _settings.SetAsync(AppSettingsRepository.RepoPathKey, path);
+            _profileStore.SetRepoPath(path);
         }, "正在绑定仓库…");
         if (!ok)
             return;
@@ -198,7 +373,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         var ok = await RunBusyAsync(async () =>
         {
             result = await _appService.MigrateRepositoryAsync(path, clearSource);
-            await _settings.SetAsync(AppSettingsRepository.RepoPathKey, path);
+            _profileStore.SetRepoPath(path);
         }, "正在迁移仓库（复制并校验全部历史）…");
         if (!ok || result is null)
             return;

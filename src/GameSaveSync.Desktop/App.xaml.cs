@@ -8,7 +8,9 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using GameSaveSync.Core.Interfaces;
+using GameSaveSync.Core.Models;
 using GameSaveSync.Data;
+using GameSaveSync.Data.Profiles;
 using GameSaveSync.Data.Repositories;
 using GameSaveSync.Desktop.Services;
 using GameSaveSync.Desktop.Tray;
@@ -46,16 +48,26 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // ---------- 单实例检查（T15）：Mutex 名称绑定仓库路径 ----------
+        // ---------- 档案清单（必须在打开 state.db 之前读取，见 docs/多用户方案.md §8） ----------
         SqliteDatabase? db = null;
+        ProfileStore? profileStore = null;
+        ProfileRecord? currentProfile = null;
         try
         {
-            db = new SqliteDatabase(SqliteDatabase.DefaultDatabasePath());
+            profileStore = new ProfileStore();
+            var legacyRepoPath = profileStore.Exists ? null : ReadLegacyRepoPath();
+            var profiles = profileStore.Load(legacyRepoPath);
+            currentProfile = profiles.GetCurrent()
+                ?? throw new InvalidOperationException("档案清单为空，无法确定当前档案。");
+
+            db = new SqliteDatabase(profileStore.GetProfileDatabasePath(currentProfile.ProfileId));
             db.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();
-            var repoPath = new AppSettingsRepository(db)
-                .GetAsync(AppSettingsRepository.RepoPathKey, CancellationToken.None)
-                .GetAwaiter().GetResult();
-            _singleInstanceMutex = new Mutex(initiallyOwned: true, BuildMutexName(repoPath), out var createdNew);
+
+            // ---------- 单实例检查（T15）：Mutex 名称绑定仓库路径 + 档案 ----------
+            _singleInstanceMutex = new Mutex(
+                initiallyOwned: true,
+                BuildMutexName(profiles.RepoPath, currentProfile.ProfileId),
+                out var createdNew);
             if (!createdNew)
             {
                 MessageBox.Show(
@@ -79,7 +91,7 @@ public partial class App : Application
 
         try
         {
-            _services = BuildServices(db);
+            _services = BuildServices(db, profileStore!, currentProfile!);
             var appService = _services.GetRequiredService<GameSaveSyncAppService>();
 
             // ---------- 外观主题（在创建任何窗口前应用，避免闪烁） ----------
@@ -89,14 +101,18 @@ public partial class App : Application
             ThemeService.Apply(Enum.TryParse<AppTheme>(savedTheme, out var theme) ? theme : AppTheme.System);
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
-            // ---------- 启动初始化（读取已保存的仓库配置并绑定） ----------
-            appService.InitializeAsync(null, CancellationToken.None).GetAwaiter().GetResult();
+            // ---------- 启动初始化（仓库路径为机器级配置，从 profiles.json 传入） ----------
+            appService.InitializeAsync(profileStore!.Current?.RepoPath, CancellationToken.None)
+                .GetAwaiter().GetResult();
 
             // ---------- 启动恢复：崩溃残留恢复回滚（T14）与未完成任务重置（T11） ----------
             appService.RecoverPendingRestoresAsync(CancellationToken.None).GetAwaiter().GetResult();
             var pendingTasks = appService.RecoverPendingTasksAsync(CancellationToken.None).GetAwaiter().GetResult();
             if (pendingTasks.Count > 0)
                 Log.Information("启动恢复：{Count} 个未完成任务已重置为待处理。", pendingTasks.Count);
+
+            // ---------- 档案挂载自检：回滚未完成切换 + 按当前档案挂载（方案第 4 步） ----------
+            RecoverProfileMounts(appService);
 
             // ---------- 游戏进程监控（游戏退出自动备份，方案 6.3） ----------
             _monitor = _services.GetRequiredService<GameProcessMonitorService>();
@@ -127,16 +143,24 @@ public partial class App : Application
         }
     }
 
-    private static ServiceProvider BuildServices(SqliteDatabase db)
+    private static ServiceProvider BuildServices(
+        SqliteDatabase db, ProfileStore profileStore, ProfileRecord currentProfile)
     {
         var services = new ServiceCollection();
         services.AddSingleton(db);
+        services.AddSingleton(profileStore);
+        services.AddSingleton(currentProfile);
+        services.AddSingleton(ProfileStore.ToContext(currentProfile));
         services.AddSingleton<AppSettingsRepository>();
         services.AddSingleton<PlaySessionRepository>();
         services.AddSingleton<PlaySessionRecorder>();
         services.AddSingleton<GameProcessMonitorService>();
         services.AddSingleton<IGameProcessChecker>(sp => sp.GetRequiredService<GameProcessMonitorService>());
-        services.AddSingleton<GameSaveSyncAppService>();
+        services.AddSingleton(sp => new GameSaveSyncAppService(
+            sp.GetRequiredService<SqliteDatabase>(),
+            sp.GetRequiredService<IGameProcessChecker>(),
+            sp.GetRequiredService<ProfileContext>(),
+            sp.GetRequiredService<ProfileStore>()));
         services.AddSingleton<UpdateService>();
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<GamesViewModel>();
@@ -146,6 +170,73 @@ public partial class App : Application
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();
         return services.BuildServiceProvider();
+    }
+
+    /// <summary>从老版本 state.db 读取仓库路径（仅首次升级时用于迁入 profiles.json）。</summary>
+    private static string? ReadLegacyRepoPath()
+    {
+        var legacyDb = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GameSaveSync", "state.db");
+        if (!File.Exists(legacyDb))
+            return null;
+        try
+        {
+            using var db = new SqliteDatabase(legacyDb);
+            db.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();
+            return new AppSettingsRepository(db)
+                .GetAsync(AppSettingsRepository.RepoPathKey, CancellationToken.None)
+                .GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "读取老版本仓库路径失败，将按未绑定处理。");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 启动时校正档案挂载：未完成的切换事务一律回滚；当前档案的存档路径指向自己的物理根。
+    /// 有内容但尚未接管的目录必须由用户明确确认，绝不自动移动（方案 §6.3）。
+    /// </summary>
+    private static void RecoverProfileMounts(GameSaveSyncAppService appService)
+    {
+        IReadOnlyList<string> pending;
+        try
+        {
+            pending = appService.InitializeProfileMountsAsync(CancellationToken.None)
+                .GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "档案挂载自检失败（已跳过，不影响启动）。");
+            return;
+        }
+
+        if (pending.Count == 0)
+            return;
+
+        var detail = string.Join("\n", pending.Select(p => "  • " + p));
+        var message =
+            $"以下存档目录尚未受 GameSaveSync 管理：\n{detail}\n\n" +
+            "接管会把现有存档移动进当前档案的独立目录，并在原路径建立链接（只移动这一次）。\n\n" +
+            "现在接管吗？选择“否”将跳过，这些目录不会被同步或切换管理。";
+        var answer = MessageBox.Show(
+            message, "接管存档目录", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes)
+        {
+            Log.Information("用户拒绝启动接管：{Count} 个目录保持未受管。", pending.Count);
+            return;
+        }
+
+        var errors = appService.TakeOverProfileMountsAsync(pending, CancellationToken.None)
+            .GetAwaiter().GetResult();
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(
+                "部分目录接管失败：\n" + string.Join("\n", errors),
+                "接管失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>
@@ -183,13 +274,16 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Mutex 名称：仓库路径 SHA256 前 16 位；未绑定仓库时用固定名称（T15）。</summary>
-    private static string BuildMutexName(string? repoPath)
+    /// <summary>
+    /// Mutex 名称：仓库路径 SHA256 前 16 位 + 档案 ID（T15）。
+    /// 同机多档案各自独立实例，避免切换档案时互相顶掉同一仓库的写入。
+    /// </summary>
+    private static string BuildMutexName(string? repoPath, string? profileId)
     {
         if (string.IsNullOrWhiteSpace(repoPath))
-            return "GameSaveSync-default";
+            return $"GameSaveSync-default-{profileId ?? "default"}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(repoPath)));
-        return $"GameSaveSync-{hash[..16].ToLowerInvariant()}";
+        return $"GameSaveSync-{hash[..16].ToLowerInvariant()}-{profileId ?? "default"}";
     }
 
     private static void ConfigureLogging()

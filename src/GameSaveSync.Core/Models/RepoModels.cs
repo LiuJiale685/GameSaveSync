@@ -118,6 +118,46 @@ public sealed class SharedPlaySession
 }
 
 /// <summary>
+/// players/&lt;playerId&gt;.json — 玩家身份（跨机器稳定）与名下仓库游戏键映射。
+/// 可覆盖更新（后写者胜），与不可变的游戏版本数据分开存放。
+/// </summary>
+public sealed class PlayerInfo
+{
+    [JsonPropertyOrder(0)]
+    public int SchemaVersion { get; set; } = RepoProtocol.SchemaVersion;
+
+    [JsonPropertyOrder(1)]
+    public string PlayerId { get; set; } = string.Empty;
+
+    [JsonPropertyOrder(2)]
+    public string DisplayName { get; set; } = string.Empty;
+
+    [JsonPropertyOrder(3)]
+    public string CreatedAtUtc { get; set; } = string.Empty;
+
+    /// <summary>该玩家名下的游戏（仓库游戏键 → 逻辑游戏键），用于「从仓库绑定」按玩家过滤。</summary>
+    [JsonPropertyOrder(4)]
+    public List<PlayerGameEntry> Games { get; set; } = new();
+}
+
+/// <summary>玩家名下的一个游戏绑定记录。</summary>
+public sealed class PlayerGameEntry
+{
+    [JsonPropertyOrder(0)]
+    public string RepoGameId { get; set; } = string.Empty;
+
+    /// <summary>逻辑游戏键：建库时生成的共享游戏身份（见 docs/多用户方案.md §5.1）。</summary>
+    [JsonPropertyOrder(1)]
+    public string LogicalGameKey { get; set; } = string.Empty;
+
+    [JsonPropertyOrder(2)]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyOrder(3)]
+    public string AddedAtUtc { get; set; } = string.Empty;
+}
+
+/// <summary>
 /// Manifest 内的单个文件条目。
 /// </summary>
 public sealed class ManifestFileEntry

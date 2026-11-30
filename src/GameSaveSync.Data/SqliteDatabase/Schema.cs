@@ -8,7 +8,7 @@ namespace GameSaveSync.Data;
 /// </summary>
 public static class Schema
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     private static readonly string[] Statements =
     {
@@ -133,6 +133,18 @@ public static class Schema
         """,
         "CREATE INDEX IF NOT EXISTS IX_PlaySessions_Game ON PlaySessions(GameId)",
         "CREATE INDEX IF NOT EXISTS IX_PlaySessions_Started ON PlaySessions(StartedAt)",
+        """
+        CREATE TABLE IF NOT EXISTS Mounts (
+            ProfileId TEXT NOT NULL,
+            GameId TEXT NOT NULL,
+            GamePath TEXT NOT NULL,
+            TargetPath TEXT NOT NULL,
+            Strategy INTEGER NOT NULL DEFAULT 0,
+            OwnerToken TEXT NOT NULL DEFAULT '',
+            CreatedAt TEXT NOT NULL,
+            PRIMARY KEY (ProfileId, GameId)
+        )
+        """,
     };
 
     public static async Task CreateAsync(SqliteConnection connection, CancellationToken cancellationToken)
