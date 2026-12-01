@@ -6,6 +6,8 @@
 
     <conv:InverseBooleanConverter x:Key="InverseBool"/>
     <conv:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
+    <conv:ZeroToVisibilityConverter x:Key="ZeroToVis"/>
+    <conv:PathToImageConverter x:Key="PathToImage"/>
 
     <!-- 主按钮：每屏一个核心动作 -->
     <Style x:Key="PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">

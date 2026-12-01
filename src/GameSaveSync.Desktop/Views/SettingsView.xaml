@@ -42,10 +42,60 @@
             <Border Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
                 <StackPanel>
                     <TextBlock Text="档案（同一台电脑多用户）" Style="{StaticResource SectionTitleTextBlockStyle}"/>
-                    <TextBlock Text="{Binding CurrentProfileDisplay, StringFormat=当前档案：{0}}"
-                               Foreground="{DynamicResource ThemeMutedBrush}" TextWrapping="Wrap"/>
+
+                    <!-- 当前档案：头像 + 名称 + 操作 -->
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="64" Height="64" CornerRadius="12" Background="{DynamicResource ThemeAccentBrush}">
+                            <Grid>
+                                <TextBlock Text="{Binding CurrentProfileInitial}" FontSize="26" FontWeight="Bold"
+                                           Foreground="{DynamicResource ThemeAccentForegroundBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="{Binding CurrentProfileHasAvatar, Converter={StaticResource InverseBoolToVis}}"/>
+                                <Border CornerRadius="12" ClipToBounds="True"
+                                        Visibility="{Binding CurrentProfileHasAvatar, Converter={StaticResource BoolToVis}}">
+                                    <Image Source="{Binding CurrentAvatarPath, Converter={StaticResource PathToImage}}" Stretch="UniformToFill"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center" Margin="12,0,0,0">
+                            <TextBlock Text="{Binding CurrentProfileName}" FontSize="15" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding CurrentProfileDisplay, StringFormat=当前档案：{0}}"
+                                       Foreground="{DynamicResource ThemeMutedBrush}" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Content="更换头像…" Command="{Binding ChangeAvatarCommand}" Padding="10,3"
+                                        IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"/>
+                                <TextBox Text="{Binding RenameProfileName, UpdateSourceTrigger=PropertyChanged}" Width="160"
+                                         VerticalAlignment="Center" Margin="10,0,0,0" ToolTip="新的档案名称"/>
+                                <Button Content="重命名" Command="{Binding RenameProfileCommand}" Margin="8,0,0,0" Padding="10,3"
+                                        IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <TextBlock Text="其它档案" Margin="0,12,0,4" Foreground="{DynamicResource ThemeMutedBrush}"/>
                     <ListBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}"
-                             DisplayMemberPath="DisplayName" Height="110" Margin="0,8,0,0"/>
+                             Height="110" Margin="0,0,0,0">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal">
+                                    <Border Width="22" Height="22" CornerRadius="5" Margin="0,0,8,0"
+                                            Background="{DynamicResource ThemeAccentBrush}">
+                                        <Grid>
+                                            <TextBlock Text="{Binding Initial}" FontSize="11"
+                                                       Foreground="{DynamicResource ThemeAccentForegroundBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Visibility="{Binding InitialVisibility}"/>
+                                            <Border CornerRadius="5" ClipToBounds="True"
+                                                    Visibility="{Binding AvatarVisibility}">
+                                                <Image Source="{Binding AvatarPath, Converter={StaticResource PathToImage}}" Stretch="UniformToFill"/>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock Text="{Binding DisplayName}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <TextBox Text="{Binding NewProfileName, UpdateSourceTrigger=PropertyChanged}" Width="200"
                                  VerticalAlignment="Center" ToolTip="新档案名称，例如：小明"/>
@@ -56,7 +106,7 @@
                                 IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBool}}"/>
                     </StackPanel>
                     <TextBlock Margin="0,8,0,0" Foreground="{DynamicResource ThemeMutedBrush}" TextWrapping="Wrap"
-                               Text="每个档案拥有独立的游戏列表、同步历史与存档目录，互相不可见。切换档案会先卸载当前档案的存档链接再重启；游戏运行中无法切换，请先退出游戏。"/>
+                               Text="每个档案拥有独立的游戏列表、同步历史与存档目录，互相不可见。切换档案会先卸载当前档案的存档链接再重启；游戏运行中无法切换，请先退出游戏。启动时也可在档案选择窗口直接进入或新建用户。"/>
                 </StackPanel>
             </Border>
 

@@ -145,6 +145,80 @@ public sealed class ProfileStore
         }
     }
 
+    /// <summary>重命名档案（显示名，仓库 playerId 与目录不变）。</summary>
+    public ProfileRecord RenameProfile(string profileId, string displayName)
+    {
+        lock (_sync)
+        {
+            var file = Current ?? throw new InvalidOperationException("档案清单尚未加载。");
+            var profile = file.Find(profileId)
+                ?? throw new InvalidOperationException($"档案 {profileId} 不存在。");
+            var name = displayName.Trim();
+            if (name.Length == 0)
+                throw new ArgumentException("档案名称不能为空。", nameof(displayName));
+            if (file.Profiles.Any(p =>
+                    !ReferenceEquals(p, profile)
+                    && string.Equals(p.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException($"已存在同名档案：{name}");
+
+            profile.DisplayName = name;
+            Save(file);
+            return profile;
+        }
+    }
+
+    /// <summary>
+    /// 设置档案头像：把图片复制到 profiles/&lt;profileId&gt;/avatar-&lt;token&gt;.*，并持久化路径。
+    /// <para>
+    /// 文件名带唯一后缀：WPF 图像按 URI 缓存且会锁文件，复用同名路径会显示旧图或删除失败。
+    /// 旧头像文件会尽力删除，删除失败只记日志。
+    /// </para>
+    /// </summary>
+    public ProfileRecord SetProfileAvatar(string profileId, string sourceImagePath)
+    {
+        lock (_sync)
+        {
+            var file = Current ?? throw new InvalidOperationException("档案清单尚未加载。");
+            var profile = file.Find(profileId)
+                ?? throw new InvalidOperationException($"档案 {profileId} 不存在。");
+
+            var directory = GetProfileDirectory(profileId);
+            Directory.CreateDirectory(directory);
+
+            var extension = Path.GetExtension(sourceImagePath);
+            if (string.IsNullOrEmpty(extension))
+                extension = ".png";
+            var token = Guid.NewGuid().ToString("N")[..8];
+            var target = Path.Combine(
+                directory, $"avatar-{token}{extension.ToLowerInvariant()}");
+            File.Copy(sourceImagePath, target, overwrite: false);
+
+            DeleteOtherAvatars(directory, target);
+
+            profile.AvatarPath = target;
+            Save(file);
+            return profile;
+        }
+    }
+
+    private static void DeleteOtherAvatars(string directory, string keepPath)
+    {
+        foreach (var existing in Directory.EnumerateFiles(directory, "avatar-*"))
+        {
+            if (string.Equals(existing, keepPath, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                File.Delete(existing);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 可能正被界面上的 Image 控件占用，下次启动清理；不影响正确性
+                Log.Warning(ex, "删除旧头像失败：{Path}", existing);
+            }
+        }
+    }
+
     /// <summary>切换当前档案并持久化（进程重启由 Desktop 编排）。</summary>
     public void SetCurrent(string profileId)
     {

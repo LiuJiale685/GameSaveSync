@@ -31,6 +31,9 @@ public interface IDialogService
 
     /// <summary>另存文件对话框；返回选中路径，取消返回 null。</summary>
     string? PickSaveFile(string title, string filter, string defaultFileName);
+
+    /// <summary>选择头像图片；返回选中路径，取消返回 null。</summary>
+    string? PickImageFile(string title);
     AddGameResult? ShowAddGameDialog(bool bindFromRepo, IReadOnlyList<SharedGameInfo> repoGames);
 
     /// <summary>编辑已有游戏配置（名称、存档目录、进程名、游戏程序）。</summary>
@@ -73,7 +76,19 @@ public sealed class DialogService : IDialogService
         return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
     }
 
-    public AddGameResult? ShowAddGameDialog(bool bindFromRepo, IReadOnlyList<SharedGameInfo> repoGames)    {
+    public string? PickImageFile(string title)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = title,
+            Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件|*.*",
+            CheckFileExists = true,
+        };
+        return dialog.ShowDialog(Owner) == true ? dialog.FileName : null;
+    }
+
+    public AddGameResult? ShowAddGameDialog(bool bindFromRepo, IReadOnlyList<SharedGameInfo> repoGames)
+    {
         var window = new AddGameWindow(bindFromRepo, repoGames) { Owner = Owner };
         return window.ShowDialog() == true ? window.Result : null;
     }

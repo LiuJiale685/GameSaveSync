@@ -52,13 +52,58 @@ public partial class App : Application
         SqliteDatabase? db = null;
         ProfileStore? profileStore = null;
         ProfileRecord? currentProfile = null;
+        ProfilesFile? profiles = null;
         try
         {
             profileStore = new ProfileStore();
             var legacyRepoPath = profileStore.Exists ? null : ReadLegacyRepoPath();
-            var profiles = profileStore.Load(legacyRepoPath);
-            currentProfile = profiles.GetCurrent()
-                ?? throw new InvalidOperationException("档案清单为空，无法确定当前档案。");
+            profiles = profileStore.Load(legacyRepoPath);
+
+            // ---------- 启动档案选择（最近档案 + 更多功能，未操作 3 秒自动进入） ----------
+            SqliteDatabase? peekDb = null;
+            try
+            {
+                var recent = profiles.GetCurrent();
+                if (recent is not null)
+                {
+                    var recentDbPath = profileStore.GetProfileDatabasePath(recent.ProfileId);
+                    if (File.Exists(recentDbPath))
+                    {
+                        // 选择窗口出现前先应用上次主题，避免闪烁
+                        peekDb = new SqliteDatabase(recentDbPath);
+                        peekDb.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();
+                        var savedTheme = new AppSettingsRepository(peekDb)
+                            .GetAsync(AppSettingsRepository.ThemeKey, CancellationToken.None)
+                            .GetAwaiter().GetResult();
+                        ThemeService.Apply(
+                            Enum.TryParse<AppTheme>(savedTheme, out var theme) ? theme : AppTheme.System);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "读取上次主题失败，按跟随系统处理。");
+            }
+            finally
+            {
+                peekDb?.Dispose();
+            }
+
+            var selector = new ProfileSelectorWindow(
+                profileStore, profiles.CurrentProfileId);
+            if (selector.ShowDialog() != true
+                || string.IsNullOrEmpty(selector.SelectedProfileId))
+            {
+                Log.Information("用户在档案选择窗口退出，程序结束。");
+                Shutdown();
+                return;
+            }
+
+            var chosenId = selector.SelectedProfileId!;
+            currentProfile = profiles.Find(chosenId)
+                ?? throw new InvalidOperationException("所选档案不存在。");
+            if (!string.Equals(profiles.CurrentProfileId, chosenId, StringComparison.OrdinalIgnoreCase))
+                profileStore.SetCurrent(chosenId);
 
             db = new SqliteDatabase(profileStore.GetProfileDatabasePath(currentProfile.ProfileId));
             db.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();

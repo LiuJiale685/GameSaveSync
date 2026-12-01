@@ -1,6 +1,7 @@
 // GameSaveSync | By Jiale | Copyright (c) 2026 Jiale
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -41,15 +42,28 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _autoStartEnabled;
 
     // ---- 档案（同一台电脑多用户，docs/多用户方案.md） ----
-    /// <summary>档案清单（含默认档案）。</summary>
-    public ObservableCollection<ProfileRecord> Profiles { get; } = new();
+    /// <summary>档案清单（含默认档案，头像/首字用于列表展示）。</summary>
+    public ObservableCollection<ProfileTile> Profiles { get; } = new();
 
-    [ObservableProperty] private ProfileRecord? _selectedProfile;
+    [ObservableProperty] private ProfileTile? _selectedProfile;
 
     /// <summary>新建档案的输入名称。</summary>
     [ObservableProperty] private string _newProfileName = string.Empty;
 
+    /// <summary>重命名当前档案的输入名称。</summary>
+    [ObservableProperty] private string _renameProfileName = string.Empty;
+
     [ObservableProperty] private string _currentProfileDisplay = "—";
+
+    /// <summary>当前档案显示名（头像旁大标题）。</summary>
+    [ObservableProperty] private string _currentProfileName = "—";
+
+    /// <summary>当前档案头像路径（为空时界面显示首字占位）。</summary>
+    [ObservableProperty] private string _currentAvatarPath = string.Empty;
+
+    [ObservableProperty] private string _currentProfileInitial = "?";
+
+    [ObservableProperty] private bool _currentProfileHasAvatar;
 
     /// <summary>版本信息（“关于”卡片展示，By Jiale）。</summary>
     public string AppVersionDisplay { get; } =
@@ -123,15 +137,96 @@ public sealed partial class SettingsViewModel : ViewModelBase
         if (file is null)
             return;
 
-        Profiles.Clear();
-        foreach (var profile in file.Profiles)
-            Profiles.Add(profile);
-
         var current = file.GetCurrent();
+        var items = file.Profiles
+            .OrderByDescending(p => current is not null
+                                    && string.Equals(p.ProfileId, current.ProfileId,
+                                        StringComparison.OrdinalIgnoreCase))
+            .Select(p => new ProfileTile(p))
+            .ToList();
+
+        Profiles.Clear();
+        foreach (var tile in items)
+            Profiles.Add(tile);
+
+        CurrentProfileName = current?.DisplayName ?? "—";
         CurrentProfileDisplay = current is null
             ? "—"
             : $"{current.DisplayName}（{FormatUtil.ShortId(current.PlayerId)}）";
-        SelectedProfile = current;
+        CurrentAvatarPath = current?.AvatarPath ?? string.Empty;
+        CurrentProfileHasAvatar = current is not null
+                                  && !string.IsNullOrEmpty(current.AvatarPath)
+                                  && System.IO.File.Exists(current.AvatarPath);
+        CurrentProfileInitial = current is null || current.DisplayName.Length == 0
+            ? "?"
+            : current.DisplayName[..1];
+        RenameProfileName = current?.DisplayName ?? string.Empty;
+        SelectedProfile = items.FirstOrDefault();
+    }
+
+    /// <summary>修改当前档案头像（复制图片到档案目录并持久化）。</summary>
+    [RelayCommand]
+    private async Task ChangeAvatarAsync()
+    {
+        var current = _profileStore.GetCurrentProfile();
+        if (current is null)
+        {
+            Dialog.Error("当前没有可用档案。");
+            return;
+        }
+
+        var source = Dialog.PickImageFile("选择档案头像");
+        if (source is null)
+            return;
+
+        var ok = await RunBusyAsync(
+            () =>
+            {
+                _profileStore.SetProfileAvatar(current.ProfileId, source);
+                return Task.CompletedTask;
+            },
+            "正在更新头像…");
+        if (!ok)
+            return;
+
+        RefreshProfiles();
+        StatusText = "头像已更新。";
+    }
+
+    /// <summary>重命名当前档案（只改显示名，玩家 ID 与存档目录不变）。</summary>
+    [RelayCommand]
+    private async Task RenameProfileAsync()
+    {
+        var current = _profileStore.GetCurrentProfile();
+        if (current is null)
+        {
+            Dialog.Error("当前没有可用档案。");
+            return;
+        }
+        var name = RenameProfileName?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            Dialog.Error("档案名称不能为空。");
+            return;
+        }
+        if (string.Equals(name, current.DisplayName, StringComparison.Ordinal))
+        {
+            StatusText = "名称未变化。";
+            return;
+        }
+
+        var ok = await RunBusyAsync(
+            () =>
+            {
+                _profileStore.RenameProfile(current.ProfileId, name);
+                return Task.CompletedTask;
+            },
+            "正在重命名档案…");
+        if (!ok)
+            return;
+
+        RefreshProfiles();
+        StatusText = $"档案已重命名为“{name}”。";
     }
 
     /// <summary>
@@ -173,7 +268,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private async Task SwitchProfileAsync()
     {
-        var target = SelectedProfile;
+        var target = SelectedProfile?.Profile;
         if (target is null)
         {
             Dialog.Error("请先选择要切换到的档案。");

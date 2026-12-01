@@ -28,6 +28,13 @@ public sealed class ProfileRecord
 
     [JsonPropertyOrder(4)]
     public string CreatedAtUtc { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 头像图片路径（绝对路径，指向 profiles/&lt;profileId&gt;/avatar.*）。
+    /// 为空表示未设置头像，界面显示档案名首字。
+    /// </summary>
+    [JsonPropertyOrder(5)]
+    public string AvatarPath { get; set; } = string.Empty;
 }
 
 /// <summary>
