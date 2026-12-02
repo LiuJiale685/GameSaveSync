@@ -1,6 +1,7 @@
-﻿// GameSaveSync | By Jiale | Copyright (c) 2026 Jiale
+// GameSaveSync | By Jiale | Copyright (c) 2026 Jiale
 using System;
 using System.ComponentModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
@@ -31,7 +32,7 @@ public partial class ProfileSelectorWindow : Window
 
         _viewModel.ProfileChosen += OnProfileChosen;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
-        _viewModel.ScrollToSelectedRequested += ScrollToSelected;
+        _viewModel.ScrollToSelectedRequested += () => CenterSelected(animate: true);
 
         _timer = new DispatcherTimer { Interval = TickInterval };
         _timer.Tick += OnTimerTick;
@@ -48,8 +49,8 @@ public partial class ProfileSelectorWindow : Window
     public string? SelectedProfileId => _viewModel.SelectedProfileId;
 
     /// <summary>
-    /// 让居中档案的方块中心对准视口中心：整行用 TranslateTransform 平移。
-    /// 档案顺序重复三份，首尾相连滚动时两侧始终有内容。
+    /// 让居中档案的方块中心对准视口中心：整行用 TranslateTransform 平移，
+    /// 到达两端时不再留白（行右侧永远接“新建用户”块）。
     /// </summary>
     private void CenterSelected(bool animate)
     {
@@ -57,60 +58,52 @@ public partial class ProfileSelectorWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => CenterSelectedCore(animate)));
     }
 
-    private void ScrollToSelected(bool animate) => CenterSelected(animate);
-
     private void CenterSelectedCore(bool animate)
     {
         if (!IsLoaded || CarouselViewport.ActualWidth <= 0)
             return;
 
-        var index = _viewModel.SelectedIndex;
-        var tiles = _viewModel.RenderTiles;
-        if (index < 0 || index >= tiles.Count)
+        var selected = _viewModel.SelectedTile;
+        if (selected is null)
+            return;
+
+        var index = _viewModel.Tiles.IndexOf(selected);
+        if (index < 0)
             return;
 
         // 选中方块中心相对整行左边缘的偏移（首块左外边距 9）
         var centerX = TileMargin;
         for (var i = 0; i < index; i++)
-            centerX += tiles[i].TileWidth + (TileMargin * 2);
-        centerX += tiles[index].TileWidth / 2;
+            centerX += _viewModel.Tiles[i].TileWidth + (TileMargin * 2);
+        centerX += selected.TileWidth / 2;
 
         var viewport = CarouselViewport.ActualWidth;
-        // 选中块中心始终对准视口中心；两侧副本填补首尾，循环滚动无断点
+        // 选中块中心始终对准视口中心；行两端不做夹取，
+        // 档案较少时自然留白，较多时两侧溢出被视口裁掉。
         var rowLeft = (viewport / 2) - centerX;
 
-        if (animate)
-        {
-            var animation = new DoubleAnimation
-            {
-                To = rowLeft,
-                Duration = TimeSpan.FromMilliseconds(220),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            };
-            animation.Completed += (_, _) => NormalizeSelectionPosition();
-            CarouselTranslate.BeginAnimation(
-                System.Windows.Media.TranslateTransform.XProperty, animation);
-        }
-        else
-        {
-            CarouselTranslate.BeginAnimation(
-                System.Windows.Media.TranslateTransform.XProperty, null);
+        CarouselTranslate.BeginAnimation(
+            System.Windows.Media.TranslateTransform.XProperty,
+            animate
+                ? new DoubleAnimation
+                {
+                    To = rowLeft,
+                    Duration = TimeSpan.FromMilliseconds(220),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                }
+                : null);
+        if (!animate)
             CarouselTranslate.X = rowLeft;
-        }
+
+        UpdateArrows(index);
     }
 
-    /// <summary>
-    /// 滚动动画结束后把选中索引搬回中间那份副本，保证两侧始终可继续滚动；
-    /// 三份副本内容一致，跳位在外观上不可见。
-    /// </summary>
-    private void NormalizeSelectionPosition()
+    private void UpdateArrows(int index)
     {
-        if (!_viewModel.NormalizeSelection())
-            return;
-
-        // 跳位会改变各方块的尺寸分配，按新索引重新贴合，避免出现位移跳动
-        UpdateLayout();
-        CenterSelectedCore(animate: false);
+        PrevArrow.IsEnabled = index > 0;
+        PrevArrow.Opacity = PrevArrow.IsEnabled ? 0.85 : 0.2;
+        NextArrow.IsEnabled = index < _viewModel.Tiles.Count - 1;
+        NextArrow.Opacity = NextArrow.IsEnabled ? 0.85 : 0.2;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -132,9 +125,14 @@ public partial class ProfileSelectorWindow : Window
             return;
         }
 
-        // 选中变化后刷新倒计时文案（含循环跳位）
+        // 底部勾选框：重新勾选则重置并重启倒计时，取消勾选则停止
         if (e.PropertyName == nameof(ProfileSelectorViewModel.SelectedTile))
         {
+            // 居中项是“新建用户”加号时没有可自动进入的档案，暂停倒计时
+            if (_viewModel.SelectedTile?.Profile is null)
+                _timer.Stop();
+            else if (_viewModel.AutoEnter && _viewModel.HasProfiles)
+                _timer.Start();
             UpdateCountdownText();
             return;
         }
@@ -168,10 +166,13 @@ public partial class ProfileSelectorWindow : Window
 
     private void OnTimerTick(object? sender, EventArgs e)
     {
+        // 居中项是“新建用户”加号时不自动进入，直接停止倒计时
         if (!_viewModel.HasProfiles || !_viewModel.AutoEnter
-            || _viewModel.IsEditing || _viewModel.IsCreating)
+            || _viewModel.IsEditing || _viewModel.IsCreating
+            || _viewModel.SelectedTile?.Profile is null)
         {
             _timer.Stop();
+            UpdateCountdownText();
             return;
         }
 
@@ -186,6 +187,12 @@ public partial class ProfileSelectorWindow : Window
 
     private void UpdateCountdownText()
     {
+        if (_viewModel.SelectedTile?.IsCreate == true)
+        {
+            CountdownText.Text = "点击中心方块新建用户";
+            return;
+        }
+
         CountdownText.Text = _viewModel.HasProfiles && _viewModel.AutoEnter
             ? $"{_viewModel.CountdownSeconds} 秒后自动进入「{_viewModel.SelectedTile?.DisplayName}」"
             : "请选择或新建一个用户";

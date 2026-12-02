@@ -31,34 +31,17 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
     /// <summary>用户做出选择（含自动进入）后触发，窗口据此关闭并返回档案 ID。</summary>
     public event Action? ProfileChosen;
 
-    /// <summary>选中变化后请求窗口把该方块滚动到可视区中央（参数：是否播放动画）。</summary>
-    public event Action<bool>? ScrollToSelectedRequested;
+    /// <summary>选中变化后请求窗口把该方块滚动到可视区中央。</summary>
+    public event Action? ScrollToSelectedRequested;
 
     /// <summary>被选中的档案 ID（窗口关闭后由 App 读取）。</summary>
     public string? SelectedProfileId { get; private set; }
 
-    /// <summary>真实档案顺序（不重复）。</summary>
-    private readonly List<ProfileRecord> _records = new();
+    /// <summary>全部档案方块（最近使用的初始居中）。</summary>
+    public ObservableCollection<ProfileTile> Tiles { get; } = new();
 
-    /// <summary>
-    /// 轮播渲染集合：把档案顺序重复三份，左右各留一份“尾巴”，
-    /// 让首尾相连的循环滚动在视觉上没有断点。选中项始终落在中间那份附近。
-    /// </summary>
-    public ObservableCollection<ProfileTile> RenderTiles { get; } = new();
-
-    /// <summary>当前居中项在 RenderTiles 中的索引。</summary>
     [ObservableProperty]
-    private int _selectedIndex;
-
-    /// <summary>当前居中的方块（可能来自任一副本）。</summary>
-    public ProfileTile? SelectedTile =>
-        SelectedIndex >= 0 && SelectedIndex < RenderTiles.Count
-            ? RenderTiles[SelectedIndex]
-            : null;
-
-    /// <summary>选中项在真实档案顺序中的下标（0..Count-1）。</summary>
-    public int SelectedRecordIndex =>
-        _records.Count == 0 ? -1 : SelectedIndex % _records.Count;
+    private ProfileTile? _selectedTile;
 
     /// <summary>底部勾选框：未操作时是否 3 秒后自动进入上次使用的档案。</summary>
     [ObservableProperty]
@@ -67,7 +50,7 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
     [ObservableProperty]
     private int _countdownSeconds = 3;
 
-    public bool HasProfiles => _records.Count > 0;
+    public bool HasProfiles => Tiles.Any(t => !t.IsCreate);
 
     // ---- 新建用户浮层 ----
 
@@ -116,51 +99,38 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
         }
 
         foreach (var profile in ordered)
-            _records.Add(profile);
+            Tiles.Add(new ProfileTile(profile));
 
-        // 最近使用的档案已被旋转到 ordered 中间，初始就落在中间副本的同一位置
-        RebuildRenderTiles();
-        SelectedIndex = _records.Count + (_records.Count == 0 ? 0 : _records.Count / 2);
+        // 行尾始终是“新建用户”加号，与档案一同参与轮播缩放与居中
+        Tiles.Add(ProfileTile.CreatePlaceholder());
+
+        SelectedTile = Tiles.FirstOrDefault(t => recent is not null
+                && t.Profile is not null
+                && string.Equals(t.Profile.ProfileId, recent.ProfileId,
+                    StringComparison.OrdinalIgnoreCase))
+            ?? Tiles.FirstOrDefault();
         ApplyLayout();
     }
 
-    /// <summary>把档案顺序重复三份，得到可无限循环的渲染集合。</summary>
-    private void RebuildRenderTiles()
-    {
-        RenderTiles.Clear();
-        for (var copy = 0; copy < 3; copy++)
-            foreach (var record in _records)
-                RenderTiles.Add(new ProfileTile(record));
-    }
-
-    partial void OnSelectedIndexChanged(int value)
+    partial void OnSelectedTileChanged(ProfileTile? value)
     {
         ApplyLayout();
-        OnPropertyChanged(nameof(SelectedTile));
-        OnPropertyChanged(nameof(SelectedRecordIndex));
-        ScrollToSelectedRequested?.Invoke(true);
+        ScrollToSelectedRequested?.Invoke();
     }
 
-    /// <summary>按与居中方块的距离设置每个方块的大小与透明度（循环取最短距离）。</summary>
+    /// <summary>按与居中方块的距离设置每个方块的大小与透明度。</summary>
     private void ApplyLayout()
     {
-        if (_records.Count == 0)
-            return;
-
-        var count = _records.Count;
-        for (var i = 0; i < RenderTiles.Count; i++)
+        for (var i = 0; i < Tiles.Count; i++)
         {
-            // 直线距离即可：选中项始终位于中间副本，左右各留一整份，
-            // 超出相邻距离的一律按最远尺寸处理。
-            var raw = Math.Abs(i - SelectedIndex);
-            var distance = raw >= count ? 2 : raw;
+            var distance = SelectedTile is null ? int.MaxValue : Math.Abs(i - Tiles.IndexOf(SelectedTile));
             var (width, height, opacity) = distance switch
             {
                 0 => (CenterWidth, CenterHeight, 1.0),
                 1 => (NearWidth, NearHeight, 0.85),
                 _ => (FarWidth, FarHeight, 0.6),
             };
-            RenderTiles[i].ApplyLayout(width, height, opacity, distance == 0);
+            Tiles[i].ApplyLayout(width, height, opacity, distance == 0);
         }
     }
 
@@ -173,41 +143,17 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
         return CountdownSeconds <= 0;
     }
 
-    /// <summary>左右移动居中方块（鼠标滚轮 / ←→ 键），首尾循环。</summary>
+    /// <summary>左右移动居中方块（鼠标滚轮 / ←→ 键）。</summary>
     public void MoveSelection(int delta)
     {
-        var count = _records.Count;
-        if (count == 0)
+        if (Tiles.Count == 0)
             return;
-
-        var index = SelectedIndex + delta;
-        // 连续快速按键可能一次越过两侧副本，折回中间副本，避免索引越界
-        if (index < 0 || index >= RenderTiles.Count)
-            index = count + (((index % count) + count) % count);
-        SelectedIndex = index;
+        var index = SelectedTile is null ? 0 : Tiles.IndexOf(SelectedTile);
+        var target = Math.Clamp(index + delta, 0, Tiles.Count - 1);
+        if (target == index)
+            return;
+        SelectedTile = Tiles[target];
         CountdownSeconds = 3;
-    }
-
-    /// <summary>
-    /// 把选中索引归一化回中间副本（窗口滚动动画结束后调用）。
-    /// 返回 true 表示发生了“跳位”，窗口需要无动画地校正平移量。
-    /// </summary>
-    public bool NormalizeSelection()
-    {
-        var count = _records.Count;
-        if (count == 0)
-            return false;
-
-        // 中间副本区间：[count, 2*count)
-        var offset = SelectedIndex;
-        // 取模到 [0, count)
-        var normalized = ((offset % count) + count) % count;
-        var target = count + normalized;
-        if (target == SelectedIndex)
-            return false;
-
-        SelectedIndex = target;
-        return true;
     }
 
     [RelayCommand]
@@ -216,38 +162,38 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
     [RelayCommand]
     private void SelectPrevious() => MoveSelection(-1);
 
-    /// <summary>点击方块：未居中则先居中；已居中则直接进入。</summary>
+    /// <summary>点击方块：未居中则先居中；已居中则进入（加号则打开新建浮层）。</summary>
     [RelayCommand]
     private void ClickTile(ProfileTile? tile)
     {
         if (tile is null)
             return;
-
-        var index = RenderTiles.IndexOf(tile);
-        if (index < 0)
-            return;
-
-        if (index != SelectedIndex)
+        if (!ReferenceEquals(tile, SelectedTile))
         {
-            SelectedIndex = index;
+            SelectedTile = tile;
             CountdownSeconds = 3;
             return;
         }
-        Enter(tile.Profile);
+        if (tile.IsCreate)
+        {
+            BeginCreate();
+            return;
+        }
+        Enter(tile.Profile!);
     }
 
     /// <summary>键盘回车：进入当前居中的档案。</summary>
     [RelayCommand]
     private void EnterSelected()
     {
-        if (SelectedTile is not null)
+        if (SelectedTile?.Profile is not null)
             Enter(SelectedTile.Profile);
     }
 
     /// <summary>自动进入（倒计时结束）。</summary>
     public void EnterRecent()
     {
-        if (SelectedTile is not null)
+        if (SelectedTile?.Profile is not null)
             Enter(SelectedTile.Profile);
     }
 
@@ -256,7 +202,7 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
     [RelayCommand]
     private void BeginEdit(ProfileTile? tile)
     {
-        if (tile is null)
+        if (tile?.Profile is null)
             return;
         _editTarget = tile.Profile;
         EditName = tile.DisplayName;
@@ -335,28 +281,22 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
         ErrorText = string.Empty;
     }
 
-    /// <summary>档案改名或换头像后，刷新三份副本里对应的方块。</summary>
     private void RefreshTile(string profileId)
     {
+        var index = Tiles.ToList().FindIndex(t =>
+            t.Profile is not null
+            && string.Equals(t.Profile.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
         var updated = _store.Current?.Find(profileId);
-        if (updated is null)
+        if (index < 0 || updated is null)
             return;
 
-        // 同步更新真实档案顺序中的记录
-        var recordIndex = _records.FindIndex(r =>
-            string.Equals(r.ProfileId, profileId, StringComparison.OrdinalIgnoreCase));
-        if (recordIndex < 0)
-            return;
-        _records[recordIndex] = updated;
-
-        // 三份副本中同位置的方块全部替换，保留当前选中索引
-        for (var i = 0; i < RenderTiles.Count; i++)
-        {
-            if (i % _records.Count != recordIndex)
-                continue;
-            RenderTiles[i] = new ProfileTile(updated);
-        }
-        ApplyLayout();
+        var wasSelected = ReferenceEquals(Tiles[index], SelectedTile);
+        var replacement = new ProfileTile(updated);
+        Tiles[index] = replacement;
+        if (wasSelected)
+            SelectedTile = replacement;
+        else
+            ApplyLayout();
     }
 
     // ---- 新建用户 ----
@@ -411,20 +351,32 @@ public sealed partial class ProfileTile : ObservableObject
 {
     public ProfileTile(ProfileRecord profile) => Profile = profile;
 
-    public ProfileRecord Profile { get; }
+    private ProfileTile() { }
 
-    public string DisplayName => Profile.DisplayName;
+    /// <summary>行尾的“新建用户”加号方块，与档案一起参与轮播缩放。</summary>
+    public static ProfileTile CreatePlaceholder() => new();
+
+    public ProfileRecord? Profile { get; }
+
+    /// <summary>true 表示这是“新建用户”加号方块而非档案。</summary>
+    public bool IsCreate => Profile is null;
+
+    public string DisplayName => Profile?.DisplayName ?? string.Empty;
 
     public string Initial => string.IsNullOrEmpty(DisplayName) ? "?" : DisplayName[..1];
 
-    public string AvatarPath => Profile.AvatarPath;
+    public string AvatarPath => Profile?.AvatarPath ?? string.Empty;
 
     public bool HasAvatar =>
-        !string.IsNullOrEmpty(Profile.AvatarPath) && File.Exists(Profile.AvatarPath);
+        Profile is not null && !string.IsNullOrEmpty(Profile.AvatarPath) && File.Exists(Profile.AvatarPath);
 
     public Visibility AvatarVisibility => HasAvatar ? Visibility.Visible : Visibility.Collapsed;
 
-    public Visibility InitialVisibility => HasAvatar ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility InitialVisibility =>
+        !IsCreate && !HasAvatar ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>加号只在“新建用户”方块上显示。</summary>
+    public Visibility PlusVisibility => IsCreate ? Visibility.Visible : Visibility.Collapsed;
 
     [ObservableProperty] private double _tileWidth = 92;
     [ObservableProperty] private double _tileHeight = 82;
@@ -432,11 +384,17 @@ public sealed partial class ProfileTile : ObservableObject
     [ObservableProperty] private bool _isCenter;
     [ObservableProperty] private double _labelFontSize = 10;
 
-    /// <summary>齿轮只出现在居中方块上。</summary>
-    public Visibility GearVisibility => IsCenter ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>齿轮只出现在居中的档案方块上（加号方块没有）。</summary>
+    public Visibility GearVisibility => IsCenter && !IsCreate ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>居中时首字更大。</summary>
     public double InitialFontSize => IsCenter ? 56 : 34;
+
+    /// <summary>加号随轮播位置缩放。</summary>
+    public double PlusFontSize => IsCenter ? 52 : IsNear ? 34 : 24;
+
+    /// <summary>是否为相邻方块（用于加号字号分级）。</summary>
+    public bool IsNear { get; private set; }
 
     public void ApplyLayout(double width, double height, double opacity, bool isCenter)
     {
@@ -444,8 +402,10 @@ public sealed partial class ProfileTile : ObservableObject
         TileHeight = height;
         TileOpacity = opacity;
         IsCenter = isCenter;
+        IsNear = width > 100 && !isCenter;
         LabelFontSize = isCenter ? 14 : 11;
         OnPropertyChanged(nameof(GearVisibility));
         OnPropertyChanged(nameof(InitialFontSize));
+        OnPropertyChanged(nameof(PlusFontSize));
     }
 }
