@@ -43,9 +43,9 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
     [ObservableProperty]
     private ProfileTile? _selectedTile;
 
-    /// <summary>底部勾选框：未操作时是否 3 秒后自动进入上次使用的档案。</summary>
+    /// <summary>底部勾选框：未操作时是否 3 秒后自动进入上次使用的档案（状态持久化到 profiles.json）。</summary>
     [ObservableProperty]
-    private bool _autoEnter = true;
+    private bool _autoEnter;
 
     [ObservableProperty]
     private int _countdownSeconds = 3;
@@ -79,6 +79,9 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
         _dialog = dialog;
 
         var file = store.Current;
+        // 恢复上次的勾选状态（直接写字段，避免初始化时又回写一次文件）
+        _autoEnter = file?.AutoEnter ?? false;
+
         var recent = file?.Find(recentProfileId) ?? file?.GetCurrent();
         var ordered = (file?.Profiles ?? new List<ProfileRecord>())
             .OrderByDescending(p => recent is not null
@@ -110,6 +113,19 @@ public sealed partial class ProfileSelectorViewModel : ObservableObject
                     StringComparison.OrdinalIgnoreCase))
             ?? Tiles.FirstOrDefault();
         ApplyLayout();
+    }
+
+    partial void OnAutoEnterChanged(bool value)
+    {
+        // 勾选状态写入 profiles.json，下次启动沿用
+        try
+        {
+            _store.SetAutoEnter(value);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            // 仅为界面偏好，写入失败不影响使用
+        }
     }
 
     partial void OnSelectedTileChanged(ProfileTile? value)

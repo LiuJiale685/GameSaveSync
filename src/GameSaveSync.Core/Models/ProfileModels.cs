@@ -58,6 +58,13 @@ public sealed class ProfilesFile
     [JsonPropertyOrder(3)]
     public List<ProfileRecord> Profiles { get; set; } = new();
 
+    /// <summary>
+    /// 档案选择窗口底部勾选框的持久化状态：
+    /// 勾选后下次启动默认勾选（未操作 3 秒自动进入上次档案），取消后下次也默认取消。
+    /// </summary>
+    [JsonPropertyOrder(4)]
+    public bool AutoEnter { get; set; }
+
     public ProfileRecord? Find(string? profileId)
         => profileId is null
             ? null

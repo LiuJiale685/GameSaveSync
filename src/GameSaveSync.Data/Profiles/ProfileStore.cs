@@ -243,6 +243,19 @@ public sealed class ProfileStore
         }
     }
 
+    /// <summary>持久化档案选择窗口的“自动进入上次使用的档案”勾选状态。</summary>
+    public void SetAutoEnter(bool autoEnter)
+    {
+        lock (_sync)
+        {
+            var file = Current ?? throw new InvalidOperationException("档案清单尚未加载。");
+            if (file.AutoEnter == autoEnter)
+                return;
+            file.AutoEnter = autoEnter;
+            Save(file);
+        }
+    }
+
     private ProfilesFile? TryLoad()
     {
         try
