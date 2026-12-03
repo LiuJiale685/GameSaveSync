@@ -1,6 +1,6 @@
 # GameSaveSync 项目 Wiki
 
-技术方案的落地实现知识库。需求背景见 [游戏存档同步.md](../游戏存档同步.md)，进展见 [ROADMAP.md](ROADMAP.md)。
+技术方案的落地实现知识库。需求背景见 [游戏存档同步.md](游戏存档同步.md)，进展见 [ROADMAP.md](ROADMAP.md)，同机多用户见 [多用户方案.md](多用户方案.md)。
 
 ## 目录
 
@@ -25,22 +25,25 @@
 ┌────────────────────────────────────────────────────────┐
 │  Desktop (WPF)                                         │
 │  四页签 UI · 托盘 · 单实例 Mutex · GameProcessMonitor   │
-│  （开机自启 · Serilog 滚动日志 · MVVM）                │
+│  （档案选择 · 开机自启 · 更新检查 · Serilog · MVVM）    │
 └───────────────────────┬────────────────────────────────┘
                         │ 只调用门面
 ┌───────────────────────▼────────────────────────────────┐
 │  Sync（业务核心，可被任意 UI 复用）                     │
 │  GameSaveSyncAppService ─ 门面                          │
-│  ├─ CommitManager      发布顺序：快照→对象→清单→Commit │
-│  ├─ SyncEngine         扫描仓库 + 同步决策表            │
-│  ├─ ConflictResolver   三选项冲突处理 + 多父收敛        │
-│  └─ RestoreManager     staging + Journal + 自动回滚    │
+│  ├─ CommitManager        发布顺序：快照→对象→清单→Commit│
+│  ├─ SyncEngine           扫描仓库 + 同步决策表          │
+│  ├─ ConflictResolver     三选项冲突处理 + 多父收敛      │
+│  ├─ RestoreManager       staging + Journal + 自动回滚  │
+│  ├─ ProfileSwitcher      档案切换（卸载/加载 junction） │
+│  ├─ MountManager         存档目录挂载与归属交换         │
+│  └─ PlaySessionRecorder  运行会话记录（时长统计）       │
 └──────┬──────────────────────────────┬──────────────────┘
        │                              │
 ┌──────▼──────────┐  ┌────────────────▼───────────────┐
-│ Snapshot        │  │ Data (SQLite, 仅本机)           │
-│ ObjectStore     │  │ 设备/游戏/路径/已应用版本/       │
-│ SnapshotBuilder │  │ Commit缓存/冲突/任务/恢复日志    │
+│ Snapshot        │  │ Data (SQLite, 仅本机)          │
+│ ObjectStore     │  │ profiles.json / 设备/游戏/路径/ │
+│ SnapshotBuilder │  │ 已应用版本/冲突/任务/恢复/会话  │
 └──────┬──────────┘  └────────────────────────────────┘
        │
 ┌──────▼──────────────────────────────┐
@@ -153,11 +156,11 @@ Head = 依赖齐备 且 未被任何已知 Commit 引用为父版本 的 Commit
 
 ## 7. 本地数据库
 
-SQLite（`%LOCALAPPDATA%\GameSaveSync\state.db`，绝不入云盘），单写者全局串行：
+**机器级档案清单** `%LOCALAPPDATA%\GameSaveSync\profiles.json` 存 `currentProfileId`、档案列表与**仓库路径**（RepoPathKey 提升为机器级，避免每档案指向不同仓库）。**每档案一套 SQLite**：`profiles\<profileId>\state.db`（绝不入云盘），单写者全局串行：
 
 | 表 | 用途 |
 |---|---|
-| Meta | schemaVersion、仓库路径等键值设置 |
+| Meta | schemaVersion 等键值设置 |
 | Devices | 本机设备身份（UUID，克隆环境可"重新生成"） |
 | Games / GamePaths | 游戏配置 + **按设备**的存档路径映射（各设备路径可不同） |
 | Commits | 已发现 Commit 缓存 |
@@ -165,7 +168,13 @@ SQLite（`%LOCALAPPDATA%\GameSaveSync\state.db`，绝不入云盘），单写者
 | Conflicts | 未处理冲突记录 |
 | SyncTasks | 同步任务，启动时 Running 残留重置为 Pending（崩溃恢复） |
 | RestoreJournals | 恢复断点（配合 journal 文件） |
-| Snapshots / FileCache | 快照与文件哈希缓存（供增量加速） |
+| Snapshots / FileCache | 快照与文件哈希缓存（FileCache 已建表未接入） |
+| PlaySessions | 游戏运行会话（`EndReason` / `IsImported`，跨设备会话导入去重） |
+| Mounts | 档案→游戏存档目录 junction 归属（`OwnerToken` 防误摘） |
+
+### 7.1 同机多档案与存档挂载
+
+同一台电脑多用户通过**目录 junction**物理隔离：每个档案的存档真实落在 `profiles\<profileId>\saves\`，游戏目录用 junction 指向它，因此 A 档案的游戏写入不会污染 B。切换档案 = 卸载当前档案 junction → 换 DB → 重挂新档案 junction；游戏运行中或有未完成 swap journal（`journals\swap\<swapId>.json`，机器级、不进任何 state.db）时拒绝切换。启动时自检会把指向其他档案的 junction 重映射回本档案（防数据串档）。首次接管已有存档目录时跨卷用"复制 + 校验"而非 `Directory.Move`。
 
 ## 8. 安全设计原则
 
@@ -180,7 +189,7 @@ SQLite（`%LOCALAPPDATA%\GameSaveSync\state.db`，绝不入云盘），单写者
 
 ## 9. 测试场景映射
 
-当前共 86 个用例：72 单元 + 14 集成（双临时目录模拟 A/B 两台设备），`dotnet test` 全部通过。
+当前共 134 个用例：111 单元 + 23 集成（双临时目录模拟 A/B 两台设备），`dotnet test` 全部通过。
 
 | 场景 | 测试 | 结果 |
 |---|---|---|
@@ -197,13 +206,17 @@ SQLite（`%LOCALAPPDATA%\GameSaveSync\state.db`，绝不入云盘），单写者
 | T11 半成品 Commit 容忍 | `HalfCommitTests`（只发 Manifest/Commit 不写 Object → 不应用） | ✅ |
 | T12 并发写同一仓库 | create-if-absent + 原子改名，单测覆盖幂等；多进程压测待补 | ⚠️ 部分 |
 | T14 恢复中断回滚 | 机制实现于 `RestoreManager.RollbackPendingRestoreAsync`；自动化用例待补 | ⚠️ 逻辑已实现 |
-| T15 单实例互斥 | Desktop `App.xaml.cs` Mutex（按仓库路径区分） | ✅ 实现 |
+| T15 单实例互斥 | Desktop `App.xaml.cs` Mutex（按仓库路径 + 档案区分） | ✅ 实现 |
 | T16 路径越界防护 | `PathNormalizerTests` + `FolderRepositoryStoreTests` | ✅ |
 | T17 复用共享 gameId 绑定 | `EndToEndSyncTests` | ✅ |
 | T19 schema 版本不匹配 | `RepoSchemaTests` | ✅ |
 | T20 克隆环境设备 ID 重置 | `RegenerateDeviceIdAsync` + 设置页按钮 | ✅ 实现 |
 | T21 仓库迁移（更换同步目录） | `MigrateRepositoryAsync` + 设置页"迁移仓库到新目录…"（`RepositoryMigrationTests`） | ✅ |
 | 进程名规范化跨设备同步 | `SharedGameSettingsTests` | ✅ |
+| 同机多档案隔离 | `ProfileIsolationTests` / `ProfileStoreTests`（每档案独立 DB 与游戏列表互不可见） | ✅ |
+| 档案切换往返 | `ProfileSwitchTests`（往返保留两侧存档、运行中拒绝、swap journal 拒绝、启动重映射 junction） | ✅ |
+| junction 挂载 | `JunctionAndMountTests`（挂载/卸载/归属交换/跨卷接管） | ✅ |
+| 游戏时长记录与跨设备同步 | `PlaySessionTests` / `PlaySessionSyncTests`（短会话过滤、导入去重、累加） | ✅ |
 
 ## 10. FAQ
 
@@ -221,6 +234,9 @@ SQLite（`%LOCALAPPDATA%\GameSaveSync\state.db`，绝不入云盘），单写者
 
 **如何换电脑？**
 新设备安装 → 绑定同一网盘仓库目录 → "从仓库绑定已有游戏"复用同一 gameId → 映射本机存档路径 → 应用云端版本。
+
+**同一台电脑多个用户怎么用？**
+在设置页"档案"区新建档案，或启动时在档案选择窗口直接新建。每个档案有独立的 `state.db` 与独立存档物理目录（`profiles\<profileId>\saves\`），游戏目录通过 junction 指向本档案目录，因此游戏列表、同步历史、存档互不可见。切换档案前必须先退出游戏；切换会卸载旧档案 junction 再挂载新档案。详见 [多用户方案.md](多用户方案.md)。
 
 **如何更换网盘/同步目录？**
 不要直接"绑定"到新目录（会连到一个空仓库，历史版本全部看不到）。用设置页的 **迁移仓库到新目录…**：逐文件复制 `repo.json`、`devices/`、`games/`、`objects/` 到新目录，每个文件都做 SHA256 双向校验；全部成功后保留原 `repositoryId` 并自动切换绑定，最后可选是否删除旧目录。新目录已存在**另一个**仓库（repositoryId 不同）时会拒绝迁移，避免两个仓库数据串在一起。若目标是同一仓库的另一个副本（repositoryId 相同），只补齐缺失文件，同名但不一致的文件会报错而不覆盖。

@@ -1,10 +1,10 @@
 # 开发进展与后续工作
 
-对应技术方案 §11.1 的优先级划分（P0 → P1 → P2）。更新日期：2026-11-24。
+对应技术方案 §11.1 的优先级划分（P0 → P1 → P2）。更新日期：2026-12-03。
 
 ## 一、当前进展：P0 全部完成 ✅
 
-全解决方案 `dotnet build` 0 警告 0 错误；`dotnet test` **86/86 通过**（72 单元 + 14 集成）。
+全解决方案 `dotnet build` 0 警告 0 错误；`dotnet test` **134/134 通过**（111 单元 + 23 集成）。
 
 ### 阶段一：本地版本管理（已完成）
 
@@ -42,7 +42,7 @@
 
 ### 阶段四部分能力（提前完成）
 
-- 单实例互斥 Mutex（按仓库路径区分，T15）
+- 单实例互斥 Mutex（按仓库路径 + 档案区分，T15）
 - WPF 四页签 UI + 托盘最小化 + 开机自启开关
 - 外观主题切换（跟随系统 / 浅色 / 深色，[ThemeService](../src/GameSaveSync.Desktop/Services/ThemeService.cs)）
 - 游戏隐藏（游戏页"显示已隐藏"）与仓库对象统计（设置页对象数 / 总体积）
@@ -50,10 +50,20 @@
 - 启动恢复：崩溃残留同步任务重置（T11）、未完成恢复自动回滚（T14 逻辑）
 - Serilog 滚动日志 + 全局异常处理
 
+### 后续已完成能力（原 P1/P2 部分提前落地）
+
+| 能力 | 实现 |
+|---|---|
+| 同机多档案隔离（多用户） | `profiles.json` + 每档案独立 `state.db` + junction 挂载（[ProfileStore](../src/GameSaveSync.Data/Profiles/ProfileStore.cs) · [ProfileSwitcher](../src/GameSaveSync.Sync/ProfileManager/ProfileSwitcher.cs) · [MountManager](../src/GameSaveSync.Sync/MountManager/MountManager.cs)），启动档案选择轮播 + 头像/重命名 |
+| 游戏时长记录与统计 | [PlaySessionRecorder](../src/GameSaveSync.Sync/PlaySessionRecorder.cs) + `PlaySessions` 表；会话经 `sessions/` 跨设备同步累加去重 |
+| 界面改版 | 游戏库列表 + 详情双栏；共享控件样式与深/浅主题资源（`Themes/Styles.xaml` 等） |
+| 启动更新检查 | [UpdateService](../src/GameSaveSync.Desktop/Services/UpdateService.cs)（GitHub Releases，托盘气泡提示） |
+| 安装包与自包含发布 | `installer/GameSaveSync.iss`（Inno Setup）+ `SelfContained` win-x64（单文件已禁用） |
+
 ### 测试覆盖
 
-- 单元：确定性序列化、路径规范化、DAG 分析、存储 create-if-absent / 冲突副本 / 越界 key、schema 校验
-- 集成（双临时目录模拟 A/B 两设备）：T01/T02/T03/T04/T05/T06/T07/T10/T11/T17/T21，以及进程名规范化跨设备同步
+- 单元：确定性序列化、路径规范化、DAG 分析、存储 create-if-absent / 冲突副本 / 越界 key、schema 校验、档案清单/隔离、会话统计
+- 集成（双临时目录模拟 A/B 两设备）：T01/T02/T03/T04/T05/T06/T07/T10/T11/T17/T21、进程名规范化跨设备同步、档案切换往返/运行中拒绝/junction 重映射、时长跨设备同步
 - 详见 [WIKI §9](WIKI.md#9-测试场景映射)
 
 ---
@@ -63,13 +73,13 @@
 ### P1 — 完善与加固（下一步）
 
 1. **补充自动化测试**
-   - T08：游戏运行期间禁止自动覆盖（注入假 `IGameProcessChecker` 返回 true）
+   - T08：游戏运行期间禁止自动覆盖（`SyncEngine` 已支持注入 `IGameProcessChecker`，但目前仅档案切换测试用假实现，同步决策路径缺用例）
    - T14：恢复中途 kill 进程 → 启动回滚验证（可模拟：直接调用 `RollbackPendingRestoreAsync`）
    - T12：多进程并发写同一仓库的压力测试（当前 create-if-absent 语义已单测，缺多进程场景）
 2. **自动同步循环**
    - 当前"扫描远端状态"需手动触发；计划：启动扫描 + 文件监听（`SaveDirectoryWatcher` 已实现待接线）+ 定时器（如 5 分钟）三路触发 `ScanGameAsync`，满足 `AutoApplyCandidate` 时自动应用并通知
 3. **通知与状态可视化**
-   - 托盘气泡通知（新版本可用 / 冲突 / 等待文件中）
+   - 托盘气泡通知目前仅用于"发现新版本"；补充"新版本可应用 / 冲突 / 等待文件中"提示
    - 同步状态页增加持续刷新与"同步中"动画
 4. **空间监控（T13）**
    - 应用前检查仓库目录所在盘剩余空间；快照前预估增量体积，不足时警告
@@ -85,8 +95,8 @@
    - V1 仓库只增不删；后续提供"基于全设备扫描的引用计数 GC"（需各设备上报本地仍引用的 Commit，且仅清理超过保留期的对象），配合回收站二次确认
 8. **存档加密**：用户密钥加密 Object 内容（网盘服务商不可见明文）
 9. **UI 打磨**：版本对比视图（两个版本文件级 diff）、游戏封面
-10. **打包分发**：自包含单文件发布（self-contained）、安装器、自动更新
-11. **跨平台探索**：核心/存储/快照/同步层均为 `net10.0` 无 Windows 依赖，可评估 Avalonia/Uno 复用业务层
+10. **分发增强**：安装器（Inno Setup）与自包含发布已落地；后续补代码签名、安装包内自动更新（当前为 GitHub Releases 提示 + 手动下载）
+11. **跨平台探索**：核心/存储/快照/同步层均为 `net10.0` 无 Windows 依赖，可评估 Avalonia/Uno 复用业务层；注意**档案挂载（junction）与进程监控为 Windows 专属**，跨平台需替换实现
 
 ### 技术债（低优先）
 
