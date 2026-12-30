@@ -1,4 +1,4 @@
-# GameSaveSync Rust + Slint 重构方案
+# Everkeep Rust + Slint 重构方案
 
 > 目标：用 Rust + Slint 完整重写全栈，把常驻后台的内存与分发体积降下来。
 > 适用范围：Windows 10/11 x64（无跨平台需求）。
@@ -17,7 +17,7 @@
 | 安装包 | ~51 MB（自包含，含运行时） | ~10–25 MB |
 | 启动到窗口 | ~7.8 s | < 1 s |
 
-GameSaveSync 是**常驻托盘的后台工具**，内存与体积是长期成本，因此决定完整重写。
+Everkeep 是**常驻托盘的后台工具**，内存与体积是长期成本，因此决定完整重写。
 开发效率不再是瓶颈（AI 辅助），真正的风险在**功能语义完整性**与**协议正确性**，方案围绕这两点设计。
 
 ### 1.1 已确认的关键决策
@@ -62,14 +62,14 @@ rust/
 ├── Cargo.toml                    # workspace
 ├── rust-toolchain.toml           # 固定 stable
 ├── crates/
-│   ├── gss-core/                 # 协议模型 / 确定性 JSON / CommitGraph / 路径规范化 / 错误类型
-│   ├── gss-storage/              # RepositoryStore trait + 文件夹适配器 + 元数据读写
-│   ├── gss-fs/                   # 扫描 / SHA256 / 目录监听 / junction (Win32)
-│   ├── gss-snapshot/             # ObjectStore（内容寻址去重）+ SnapshotBuilder（稳定性检查）
-│   ├── gss-data/                 # SQLite (rusqlite) schema + 各仓储 + profiles.json
-│   ├── gss-sync/                 # CommitManager / SyncEngine / ConflictResolver / RestoreManager
+│   ├── ek-core/                 # 协议模型 / 确定性 JSON / CommitGraph / 路径规范化 / 错误类型
+│   ├── ek-storage/              # RepositoryStore trait + 文件夹适配器 + 元数据读写
+│   ├── ek-fs/                   # 扫描 / SHA256 / 目录监听 / junction (Win32)
+│   ├── ek-snapshot/             # ObjectStore（内容寻址去重）+ SnapshotBuilder（稳定性检查）
+│   ├── ek-data/                 # SQLite (rusqlite) schema + 各仓储 + profiles.json
+│   ├── ek-sync/                 # CommitManager / SyncEngine / ConflictResolver / RestoreManager
 │   │                             # ProfileSwitcher / MountManager / PlaySessionRecorder / 门面 AppService
-│   └── gss-ui/                   # Slint UI + 托盘 + 进程监控 + 自启 + 更新检查
+│   └── ek-ui/                   # Slint UI + 托盘 + 进程监控 + 自启 + 更新检查
 └── slint/                        # .slint 界面定义
 ```
 
@@ -118,7 +118,7 @@ rust/
 ### 4.2 目录树
 
 ```
-GameSaveVault/
+EverkeepVault/
 ├── repo.json                                   # { schemaVersion, repositoryId, createdAtUtc, application }
 ├── devices/<device-uuid>.json                   # 设备注册（非敏感）
 ├── games/<game-uuid>/
@@ -133,7 +133,7 @@ GameSaveVault/
 
 > 注：players / 多档案命名空间映射保留（对应现 `多用户方案.md §5.1` 语义），字段以 v2 结构重新定义。
 
-### 4.3 核心模型（gss-core）
+### 4.3 核心模型（ek-core）
 
 - `RepoInfo { schema_version, repository_id, created_at_utc, application }`
 - `DeviceRegistration { schema_version, device_id, device_name, created_at_utc }`
@@ -144,7 +144,7 @@ GameSaveVault/
 - `CommitInfo { schema_version, commit_id, game_id, device_id, parent_ids, manifest_hash, created_at_utc, message }`
 - `PlaySession { session_id, game_id, device_id, started_at_utc, ended_at_utc, duration_seconds, ... }`
 
-确定性序列化统一走 `gss_core::json` 模块：`to_canonical_vec` / `manifest_hash`；所有写仓库入口必须经此。
+确定性序列化统一走 `ek_core::json` 模块：`to_canonical_vec` / `manifest_hash`；所有写仓库入口必须经此。
 
 ### 4.4 写入语义
 
@@ -154,9 +154,9 @@ GameSaveVault/
 
 ---
 
-## 5. 核心引擎设计（gss-sync 门面）
+## 5. 核心引擎设计（ek-sync 门面）
 
-与现有 `GameSaveSyncAppService` 对应，对外暴露 `AppService`，方法覆盖：
+与现有 `EverkeepAppService` 对应，对外暴露 `AppService`，方法覆盖：
 
 ### 5.1 游戏管理
 `create_new_game` / `bind_existing_game` / `list_games_with_save_path` / `update_game` / `remove_game` / `set_game_hidden`
@@ -179,7 +179,7 @@ GameSaveVault/
 `CommitGraph`：Head = 依赖齐备且未被任何已知 Commit 引用为父；`is_descendant_of` 判断祖先关系；父缺失进 `PendingNodes`。
 
 ### 5.4 冲突处理（ConflictResolver）
-三选项：保留本机（多父收敛）/ 使用云端（先备份再应用再收敛）/ 分别导出到 `%LOCALAPPDATA%\GameSaveSync\conflict-export\`。
+三选项：保留本机（多父收敛）/ 使用云端（先备份再应用再收敛）/ 分别导出到 `%LOCALAPPDATA%\Everkeep\conflict-export\`。
 
 ### 5.5 恢复（RestoreManager）
 ```
@@ -201,7 +201,7 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 
 ---
 
-## 6. 本地数据层（gss-data）
+## 6. 本地数据层（ek-data）
 
 - `rusqlite`（bundled），WAL 模式；`Mutex<Connection>` 单写者串行（对应现 `SemaphoreSlim(1,1)`）。
 - Schema 沿用现有 14 表语义（v3 到 v4 迁移可对齐字段）：
@@ -211,7 +211,7 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 
 ---
 
-## 7. Windows 专属实现（gss-fs / gss-ui）
+## 7. Windows 专属实现（ek-fs / ek-ui）
 
 | 能力 | Rust 实现 |
 |---|---|
@@ -226,7 +226,7 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 
 ---
 
-## 8. UI 设计（gss-ui + slint/）
+## 8. UI 设计（ek-ui + slint/）
 
 ### 8.1 窗口与页面
 - **档案选择轮播窗口**（启动）：横向轮播档案方块、最近使用居中、齿轮改名/头像、3s 自动进入倒计时（浮层展开暂停）。
@@ -241,7 +241,7 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 - 数据绑定：Rust 侧用 `VecModel` + 属性观察；ViewModel 逻辑放 Rust（对应现 MVVM，不把业务写进 .slint）。
 - 主题：两套 palette 通过全局属性切换；深浅跟随系统变化事件。
 - 大列表（版本、文件清单）：`ListView` 虚拟化。
-- 图标：复用 `GameSaveSync.ico`，Slint 资源/内嵌。
+- 图标：复用 `Everkeep.ico`，Slint 资源/内嵌。
 
 ---
 
@@ -275,9 +275,9 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 | 阶段 | 交付 | 验收 |
 |---|---|---|
 | **P0 骨架** | `rust/` workspace 7 crate；空 Slint 窗口可 `cargo run` | 窗口可启动、`cargo test` 空通过 |
-| **P1 协议 + 存储** | gss-core 模型/确定性 JSON/路径规范化；gss-storage 文件夹适配器 + put_immutable | 单测：去重、create-if-absent、越界、冲突副本 |
-| **P2 快照 + DAG** | gss-fs 扫描/SHA256/Watcher/junction；gss-snapshot；CommitGraph | 单测：DAG、稳定快照、增量对象 |
-| **P3 本地数据** | gss-data schema + 仓储 + profiles.json；FileCache 接入 | 单测：档案隔离、会话、FileCache 命中 |
+| **P1 协议 + 存储** | ek-core 模型/确定性 JSON/路径规范化；ek-storage 文件夹适配器 + put_immutable | 单测：去重、create-if-absent、越界、冲突副本 |
+| **P2 快照 + DAG** | ek-fs 扫描/SHA256/Watcher/junction；ek-snapshot；CommitGraph | 单测：DAG、稳定快照、增量对象 |
+| **P3 本地数据** | ek-data schema + 仓储 + profiles.json；FileCache 接入 | 单测：档案隔离、会话、FileCache 命中 |
 | **P4 同步 + 恢复** | CommitManager/SyncEngine/ConflictResolver/RestoreManager/ProfileSwitcher/MountManager/AppService | 集成测试：A/B 设备全套场景 |
 | **P5 UI** | Slint 全部页面 + 托盘 + 进程监控 + 自启 + 主题 + 更新检查 | 手动跑通：新建游戏→备份→恢复→同步→多档案切换 |
 | **P6 收敛** | 端到端、性能实测、安装包（Inno Setup 或自压缩）、文档更新、删除旧 .NET 项目 | 目标指标达成、旧项目移除 |
@@ -302,7 +302,7 @@ Journal 落盘（备份现有→逐文件替换/删除多余→每步写 journal
 ## 12. 目录与迁移
 
 - 新代码全部在 `rust/`；旧 `src/`、`tests/` 在各阶段验证通过前保留。
-- P6 完成并验收后删除旧 .NET 项目与 `GameSaveSync.sln`，更新根 `README.md`、`docs/WIKI.md`、`docs/ROADMAP.md`、`installer/`。
+- P6 完成并验收后删除旧 .NET 项目与 `Everkeep.sln`，更新根 `README.md`、`docs/WIKI.md`、`docs/ROADMAP.md`、`installer/`。
 - 新版本号建议 **3.0.0**（协议不兼容旧仓库，属大版本）。
 
 ---
