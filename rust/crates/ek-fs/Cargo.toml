@@ -1,0 +1,20 @@
+﻿# Everkeep | By Jiale | Copyright (c) 2026 Jiale
+[package]
+name = "ek-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ek-core.workspace = true
+notify.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

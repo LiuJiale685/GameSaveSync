@@ -1,0 +1,37 @@
+﻿# Everkeep | By Jiale | Copyright (c) 2026 Jiale
+[package]
+name = "ek-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "everkeep"
+path = "src/main.rs"
+
+[dependencies]
+ek-core.workspace = true
+ek-storage.workspace = true
+ek-sync.workspace = true
+ek-data.workspace = true
+slint.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tray-icon.workspace = true
+muda.workspace = true
+ico.workspace = true
+ureq.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+time.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

@@ -1,0 +1,22 @@
+﻿# Everkeep | By Jiale | Copyright (c) 2026 Jiale
+[package]
+name = "ek-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ek-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ek-snapshot = { path = "../ek-snapshot" }
+ek-storage = { path = "../ek-storage" }

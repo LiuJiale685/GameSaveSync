@@ -1,0 +1,403 @@
+// Everkeep | By Jiale | Copyright (c) 2026 Jiale
+
+// 启动档案选择轮播窗口（对应 .NET ProfileSelectorWindow + ProfileSelectorViewModel）。
+// 横向轮播档案方块：居中为选中项、两侧为近/远项；3 秒倒计时自动进入；浮层展开时暂停倒计时。
+// 全部业务逻辑在 Rust，本文件只负责渲染与转发交互。
+
+import { Button, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct ProfileTileData {
+    profile-id: string,
+    display-name: string,
+    initial: string,
+    avatar-image: image,
+    has-avatar: bool,
+    is-create: bool,
+    is-center: bool,
+    tile-width: length,
+    tile-height: length,
+    tile-opacity: float,
+    label-font-size: length,
+    initial-font-size: length,
+    plus-font-size: length,
+    gear-visible: bool,
+    is-near: bool,
+}
+
+export component ProfileSelectorWindow inherits Window {
+    title: "Everkeep - 选择档案";
+    width: 820px;
+    height: 520px;
+    background: Theme.window-bg;
+
+    in property <[ProfileTileData]> tiles;
+    in property <int> selected-index;
+    in property <bool> auto-enter;
+    in property <int> countdown-seconds: 3;
+
+    // 编辑浮层状态（Rust 驱动）
+    in property <bool> edit-open;
+    in property <string> edit-title: "编辑档案";
+    in-out property <string> edit-name;
+    in property <bool> edit-has-avatar;
+    in property <image> edit-avatar-image;
+    in property <string> edit-error;
+    in property <bool> edit-is-create;
+
+    // 创建浮层
+    in property <bool> create-open;
+    in-out property <string> create-name;
+    in property <string> create-error;
+
+    callback tile-clicked(int);
+    callback move-selection(int);
+    callback gear-clicked(int);
+    callback enter-selected();
+    callback cancel-auto-enter();
+    callback toggle-auto-enter();
+    callback edit-save(string);
+    callback edit-cancel();
+    callback edit-change-avatar();
+    callback create-save(string);
+    callback create-cancel();
+    callback window-close-requested();
+
+    // 键盘左右切换、回车进入
+    FocusScope {
+        key-pressed(ev) => {
+            if (ev.text == Key.LeftArrow && !root.edit-open && !root.create-open) {
+                root.move-selection(-1);
+                return accept;
+            }
+            if (ev.text == Key.RightArrow && !root.edit-open && !root.create-open) {
+                root.move-selection(1);
+                return accept;
+            }
+            if (ev.text == Key.Return) {
+                if (root.create-open) {
+                    root.create-save(root.create-name);
+                    return accept;
+                }
+                if (root.edit-open) {
+                    root.edit-save(root.edit-name);
+                    return accept;
+                }
+                root.enter-selected();
+                return accept;
+            }
+            if (ev.text == Key.Escape) {
+                if (root.create-open) {
+                    root.create-cancel();
+                    return accept;
+                }
+                if (root.edit-open) {
+                    root.edit-cancel();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalBox {
+            padding-top: 34px;
+            padding-bottom: 26px;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 10px;
+
+            Text {
+                text: "Everkeep";
+                color: Theme.text;
+                font-size: 30px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: "选择档案 · 每个档案拥有独立的存档与同步基线";
+                color: Theme.muted;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+
+            Rectangle { height: 16px; background: transparent; }
+
+            // 横向轮播区
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                for tile[i] in root.tiles : TouchArea {
+                    width: tile.tile-width;
+                    height: tile.tile-height;
+                    opacity: tile.tile-opacity;
+                    enabled: tile.tile-opacity > 0.3;
+
+                    Rectangle {
+                        background: tile.is-center ? Theme.card-bg : Theme.surface;
+                        border-radius: 16px;
+                        border-width: tile.is-center ? 2px : 1px;
+                        border-color: tile.is-center ? Theme.accent : Theme.border;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            alignment: center;
+
+                            if tile.has-avatar : Rectangle {
+                                width: tile.is-center ? 96px : 68px;
+                                height: tile.is-center ? 96px : 68px;
+                                border-radius: tile.is-center ? 48px : 34px;
+                                clip: true;
+                                background: Theme.sidebar-bg;
+                                Image {
+                                    source: tile.avatar-image;
+                                    width: parent.width;
+                                    height: parent.height;
+                                }
+                            }
+
+                            if !tile.has-avatar && !tile.is-create : Rectangle {
+                                width: tile.is-center ? 96px : 68px;
+                                height: tile.is-center ? 96px : 68px;
+                                border-radius: tile.is-center ? 48px : 34px;
+                                background: tile.is-center ? Theme.accent : Theme.sidebar-bg;
+                                Text {
+                                    text: tile.initial;
+                                    color: tile.is-center ? Theme.accent-fg : Theme.text;
+                                    font-size: tile.initial-font-size;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if tile.is-create : Rectangle {
+                                width: tile.is-center ? 96px : 68px;
+                                height: tile.is-center ? 96px : 68px;
+                                border-radius: tile.is-center ? 48px : 34px;
+                                border-width: 2px;
+                                border-color: Theme.border;
+                                background: transparent;
+                                Text {
+                                    text: "+";
+                                    color: Theme.muted;
+                                    font-size: tile.plus-font-size;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: tile.is-create ? "新建档案" : tile.display-name;
+                                color: tile.is-center ? Theme.text : Theme.secondary;
+                                font-size: tile.label-font-size;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+
+                            // 居中项齿轮（编辑档案）
+                            if tile.gear-visible : TouchArea {
+                                width: 100%;
+                                height: 22px;
+                                clicked => { root.gear-clicked(i); }
+                                Rectangle {
+                                    background: transparent;
+                                    Text {
+                                        text: "✎ 编辑";
+                                        color: Theme.accent;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    clicked => { root.tile-clicked(i); }
+                }
+            }
+
+            Rectangle { height: 10px; background: transparent; }
+
+            // 自动进入提示 / 倒计时
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                Text {
+                    text: root.auto-enter
+                        ? "即将自动进入当前档案（\{root.countdown-seconds} 秒）"
+                        : "自动进入已关闭";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+
+                Button {
+                    text: root.auto-enter ? "暂停自动进入" : "开启自动进入";
+                    height: 28px;
+                    clicked => { root.toggle-auto-enter(); }
+                }
+
+                Button {
+                    text: "进入档案";
+                    height: 28px;
+                    primary: true;
+                    clicked => { root.enter-selected(); }
+                }
+            }
+
+            Rectangle { height: 4px; background: transparent; }
+
+            Text {
+                text: "← → 切换档案 · Enter 进入 · 点击已选中的方块进入/新建";
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // ---------- 编辑档案浮层 ----------
+    if root.edit-open : Rectangle {
+        background: #000000aa;
+        TouchArea {
+            clicked => { root.edit-cancel(); }
+        }
+
+        Rectangle {
+            width: min(380px, root.width - 40px);
+            height: 300px;
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalBox {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: root.edit-title;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: center;
+
+                    if root.edit-has-avatar : Rectangle {
+                        width: 56px; height: 56px; border-radius: 28px; clip: true;
+                        background: Theme.sidebar-bg;
+                        Image { source: root.edit-avatar-image; width: 56px; height: 56px; }
+                    }
+
+                    if !root.edit-has-avatar : Rectangle {
+                        width: 56px; height: 56px; border-radius: 28px;
+                        background: Theme.sidebar-bg;
+                        Text {
+                            text: "?";
+                            color: Theme.muted;
+                            font-size: 26px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Button {
+                        text: "选择头像…";
+                        clicked => { root.edit-change-avatar(); }
+                    }
+                }
+
+                LineEdit {
+                    text: root.edit-name;
+                    placeholder-text: "用户名";
+                    edited(text) => { root.edit-name = text; }
+                }
+
+                if root.edit-error != "" : Text {
+                    text: root.edit-error;
+                    color: Theme.danger;
+                    font-size: 13px;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Button {
+                        text: "取消";
+                        clicked => { root.edit-cancel(); }
+                    }
+                    Button {
+                        text: "保存";
+                        primary: true;
+                        clicked => { root.edit-save(root.edit-name); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- 新建档案浮层 ----------
+    if root.create-open : Rectangle {
+        background: #000000aa;
+        TouchArea {
+            clicked => { root.create-cancel(); }
+        }
+
+        Rectangle {
+            width: min(380px, root.width - 40px);
+            height: 230px;
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalBox {
+                padding: 20px;
+                spacing: 12px;
+
+                Text {
+                    text: "新建档案";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                LineEdit {
+                    text: root.create-name;
+                    placeholder-text: "用户名，例如：小明";
+                    edited(text) => { root.create-name = text; }
+                }
+
+                if root.create-error != "" : Text {
+                    text: root.create-error;
+                    color: Theme.danger;
+                    font-size: 13px;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Button {
+                        text: "取消";
+                        clicked => { root.create-cancel(); }
+                    }
+                    Button {
+                        text: "创建";
+                        primary: true;
+                        clicked => { root.create-save(root.create-name); }
+                    }
+                }
+            }
+        }
+    }
+}

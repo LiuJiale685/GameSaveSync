@@ -1,0 +1,1291 @@
+﻿// Everkeep | By Jiale | Copyright (c) 2026 Jiale
+
+// 主窗口：四个页签（游戏库 / 版本历史 / 同步状态 / 设置）+ 内嵌对话框（添加/编辑游戏、挑选项、Manifest 清单）。
+// 全部业务逻辑与格式化在 Rust 侧完成，本文件只做渲染与回调转发。
+
+import { Button, LineEdit, CheckBox, ComboBox, VerticalBox, HorizontalBox, ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// ---------- 数据结构 ----------
+
+export struct GameRowData {
+    game-id: string,
+    name: string,
+    initial: string,
+    save-path: string,
+    save-path-display: string,
+    process-names-text: string,
+    executable-path-text: string,
+    playtime-text: string,
+    first-played-text: string,
+    last-played-text: string,
+    short-game-id: string,
+    is-running: bool,
+    is-hidden: bool,
+    has-no-save-path: bool,
+    status-text: string,
+    launch-action-text: string,
+    launch-icon-text: string,
+    can-toggle-launch: bool,
+    can-delete: bool,
+    hide-action-text: string,
+    detail-text: string,
+    can-launch: bool,
+    can-stop: bool,
+}
+
+export struct SessionRowData {
+    start-display: string,
+    end-display: string,
+    duration-display: string,
+    reason-display: string,
+}
+
+export struct VersionRowData {
+    commit-id: string,
+    short-id: string,
+    time-display: string,
+    device-display: string,
+    message: string,
+    parent-count-text: string,
+}
+
+export struct ConflictRowData {
+    conflict-id: string,
+    game-display: string,
+    created-display: string,
+    local-commit-display: string,
+    remote-commits-display: string,
+}
+
+export struct ManifestFileData {
+    path: string,
+    size-display: string,
+    sha-display: string,
+}
+
+export struct ProfileListRowData {
+    profile-id: string,
+    display-name: string,
+    initial: string,
+    has-avatar: bool,
+    avatar-image: image,
+    is-current: bool,
+}
+
+// ---------- 主窗口 ----------
+
+export component MainWindow inherits Window {
+    title: "Everkeep — 本地单机游戏存档同步";
+    width: 1080px;
+    height: 720px;
+    background: Theme.window-bg;
+
+    in property <bool> dark;
+    in property <string> app-version: "3.0.0";
+
+    // 顶部状态提示
+    in property <string> status-message;
+
+    // ---- 页签 ----
+    in-out property <int> current-tab: 0;
+
+    // ---- 游戏库 ----
+    in property <[GameRowData]> games;
+    in-out property <int> selected-game-index: -1;
+    in-out property <bool> show-hidden;
+    in property <[SessionRowData]> recent-sessions;
+    in property <string> selected-sessions-hint;
+    in property <bool> has-selected-game;
+    in property <GameRowData> selected-game;
+
+    // ---- 版本历史 ----
+    in property <[string]> version-game-labels;
+    in property <int> selected-version-game-index: 0;
+    in property <[VersionRowData]> versions;
+    in-out property <int> selected-version-index: -1;
+    in property <string> versions-status;
+
+    // ---- 同步状态 ----
+    in property <[string]> sync-game-labels;
+    in property <int> selected-sync-game-index: 0;
+    in property <string> sync-status-display: "—";
+    in property <string> sync-report-message;
+    in property <string> sync-heads-display: "—";
+    in property <string> sync-waiting-display: "—";
+    in property <string> sync-local-state-display: "—";
+    in property <string> sync-last-applied-display: "—";
+    in property <string> sync-candidate-display: "无";
+    in property <bool> sync-has-candidate;
+    in property <[ConflictRowData]> conflicts;
+    in property <bool> has-conflicts;
+    in property <string> conflict-summary: "当前没有未处理的冲突。";
+
+    // ---- 设置 ----
+    in property <bool> repo-bound;
+    in property <string> bound-repo-path: "（未绑定）";
+    in-out property <string> repo-path-input;
+    in property <string> device-id-short: "—";
+    in property <string> device-name: "—";
+    in property <string> device-created-at: "—";
+    in property <string> object-count-display: "—";
+    in property <string> total-size-display: "—";
+    in-out property <bool> auto-start-enabled;
+    in property <string> update-status: "尚未检查。";
+    in property <[string]> theme-option-labels;
+    in property <int> selected-theme-index: 0;
+    in property <[ProfileListRowData]> profiles;
+    in property <string> current-profile-name: "—";
+    in property <string> current-profile-display: "—";
+    in property <bool> current-profile-has-avatar;
+    in property <image> current-profile-avatar-image;
+    in property <string> current-profile-initial: "?";
+    in-out property <string> rename-profile-name;
+    in-out property <string> new-profile-name;
+
+    // ---- 对话框：添加/编辑游戏 ----
+    in property <bool> add-game-open;
+    in property <string> add-game-title: "添加游戏";
+    in property <string> add-game-mode-text;
+    in property <bool> add-game-bind-from-repo;
+    in property <[string]> repo-game-labels;
+    in property <int> add-game-shared-index: 0;
+    in-out property <string> add-game-name;
+    in-out property <string> add-game-save-path;
+    in-out property <string> add-game-process-names;
+    in-out property <string> add-game-exe-path;
+    in property <bool> add-game-editing;
+    in property <bool> add-game-is-running;
+    in property <bool> add-game-name-enabled: true;
+    in property <bool> add-game-path-enabled: true;
+    in property <bool> add-game-process-enabled: true;
+    in property <bool> add-game-exe-enabled: true;
+    in property <bool> add-game-exe-browse-visible: true;
+    in property <bool> add-game-path-browse-visible: true;
+    in property <string> add-game-error;
+
+    // ---- 对话框：挑选项 ----
+    in property <bool> pick-open;
+    in property <string> pick-prompt;
+    in property <[string]> pick-items;
+    in-out property <int> pick-selected-index: 0;
+
+    // ---- 对话框：Manifest 清单 ----
+    in property <bool> manifest-open;
+    in property <string> manifest-title;
+    in property <[ManifestFileData]> manifest-files;
+
+    // ---- 回调 ----
+    callback tab-changed(int);
+    callback refresh-games();
+    callback add-game();
+    callback bind-from-repo();
+    callback export-playtime();
+    callback game-selected(int);
+    callback show-hidden-changed(bool);
+    callback toggle-launch();
+    callback edit-game();
+    callback delete-game();
+    callback toggle-hide();
+    callback refresh-status();
+    callback refresh-versions();
+    callback version-game-changed(string);
+    callback backup-now();
+    callback restore-version();
+    callback view-manifest();
+    callback version-selected(int);
+    callback sync-game-changed(string);
+    callback scan-sync();
+    callback apply-remote();
+    callback refresh-conflicts();
+    callback conflict-keep-local(string);
+    callback conflict-keep-both(string);
+    callback conflict-use-remote(string);
+    callback browse-repo();
+    callback bind-repo();
+    callback migrate-repo();
+    callback regenerate-device-id();
+    callback refresh-stats();
+    callback check-update();
+    callback open-release-page();
+    callback auto-start-changed(bool);
+    callback theme-changed(string);
+    callback add-profile();
+    callback rename-profile();
+    callback switch-profile(string);
+    callback change-avatar();
+    callback add-game-browse-path();
+    callback add-game-browse-exe();
+    callback add-game-detect-process();
+    callback add-game-confirm();
+    callback add-game-cancel();
+    callback add-game-shared-changed(string);
+    callback pick-confirm(int);
+    callback pick-cancel();
+    callback manifest-close();
+    callback window-hidden();
+    callback window-exit();
+
+    // 标题栏
+    Rectangle {
+        height: 46px;
+        background: Theme.sidebar-bg;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 12px;
+            spacing: 6px;
+
+            Text {
+                text: "Everkeep";
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "v" + root.app-version;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            // 页签按钮
+            for label[idx] in ["游戏库", "版本历史", "同步状态", "设置"] : TouchArea {
+                width: 92px;
+                height: 32px;
+                Rectangle {
+                    background: root.current-tab == idx ? Theme.accent : transparent;
+                    border-radius: 6px;
+                    Text {
+                        text: label;
+                        color: root.current-tab == idx ? Theme.accent-fg : Theme.secondary;
+                        font-size: 14px;
+                        font-weight: root.current-tab == idx ? 700 : 400;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                clicked => {
+                    root.current-tab = idx;
+                    root.tab-changed(idx);
+                }
+            }
+        }
+    }
+
+    // 状态栏（底部）
+    Rectangle {
+        height: 26px;
+        y: root.height - 26px;
+        background: Theme.sidebar-bg;
+        Text {
+            x: 12px;
+            text: root.status-message;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    // 主体：根据页签显示
+    if root.current-tab == 0 : Rectangle {
+        // ===== 游戏库 =====
+        x: 0; y: 46px;
+        width: root.width;
+        height: root.height - 72px;
+        background: Theme.window-bg;
+
+        HorizontalLayout {
+            padding: 14px;
+            spacing: 12px;
+
+            // 左栏：游戏列表
+            Rectangle {
+                width: 360px;
+                background: Theme.sidebar-bg;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "＋ 添加游戏"; height: 30px; primary: true; clicked => { root.add-game(); } }
+                        Button { text: "从仓库绑定"; height: 30px; clicked => { root.bind-from-repo(); } }
+                        Button { text: "刷新"; height: 30px; clicked => { root.refresh-games(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        CheckBox {
+                            text: "显示已隐藏";
+                            checked <=> root.show-hidden;
+                            toggled => { root.show-hidden-changed(root.show-hidden); }
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        Button { text: "刷新状态"; height: 26px; clicked => { root.refresh-status(); } }
+                        Button { text: "导出时长"; height: 26px; clicked => { root.export-playtime(); } }
+                    }
+
+                    if root.games.length == 0 : Text {
+                        text: "暂无游戏。点击“＋ 添加游戏”开始。";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    // ListView 虚拟化
+                    ListView {
+                        vertical-stretch: 1;
+                        for g[idx] in root.games : TouchArea {
+                            height: 62px;
+                            clicked => {
+                                root.selected-game-index = idx;
+                                root.game-selected(idx);
+                            }
+                            Rectangle {
+                                background: root.selected-game-index == idx ? Theme.row-selected : Theme.surface;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: root.selected-game-index == idx ? Theme.accent : Theme.border;
+
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        width: 40px; height: 40px; border-radius: 8px;
+                                        background: Theme.accent;
+                                        Text {
+                                            text: g.initial;
+                                            color: Theme.accent-fg;
+                                            font-size: 20px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        vertical-stretch: 1;
+                                        spacing: 3px;
+                                        Text {
+                                            text: g.name;
+                                            color: g.is-hidden ? Theme.muted : Theme.text;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: g.save-path-display;
+                                            color: Theme.muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle {
+                                                background: g.is-running ? Theme.running-badge-bg : Theme.idle-badge-bg;
+                                                border-radius: 4px;
+                                                height: 18px;
+                                                Text {
+                                                    text: g.status-text;
+                                                    color: g.is-running ? Theme.status-running : Theme.idle-badge-fg;
+                                                    font-size: 11px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            if g.has-no-save-path : Rectangle {
+                                                background: Theme.idle-badge-bg;
+                                                border-radius: 4px;
+                                                height: 18px;
+                                                Text {
+                                                    text: "未设存档目录";
+                                                    color: Theme.warning;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                                            Text { text: g.playtime-text; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 右栏：详情
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.detail-bg;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                if !root.has-selected-game : Text {
+                    text: "选择左侧游戏查看详情";
+                    color: Theme.muted;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if root.has-selected-game : ScrollView {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        // 头部
+                        HorizontalLayout {
+                            spacing: 14px;
+                            Rectangle {
+                                width: 64px; height: 64px; border-radius: 12px;
+                                background: Theme.accent;
+                                Text {
+                                    text: root.selected-game.initial;
+                                    color: Theme.accent-fg;
+                                    font-size: 30px; font-weight: 700;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 4px;
+                                Text { text: root.selected-game.name; color: Theme.text; font-size: 22px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        background: root.selected-game.is-running ? Theme.running-badge-bg : Theme.idle-badge-bg;
+                                        border-radius: 4px;
+                                        Text {
+                                            text: root.selected-game.status-text;
+                                            color: root.selected-game.is-running ? Theme.status-running : Theme.idle-badge-fg;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                    Text { text: "GameId: " + root.selected-game.short-game-id; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                }
+                            }
+                        }
+
+                        // 操作按钮
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: root.selected-game.launch-icon-text + " " + root.selected-game.launch-action-text;
+                                enabled: root.selected-game.can-toggle-launch;
+                                primary: true;
+                                clicked => { root.toggle-launch(); }
+                            }
+                            Button { text: "编辑…"; enabled: root.selected-game.can-delete; clicked => { root.edit-game(); } }
+                            Button { text: root.selected-game.hide-action-text; clicked => { root.toggle-hide(); } }
+                            Button { text: "删除"; enabled: root.selected-game.can-delete; clicked => { root.delete-game(); } }
+                        }
+
+                        // 配置卡片
+                        Rectangle {
+                            background: Theme.card-bg;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "本机配置"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "存档目录"; color: Theme.muted; font-size: 13px; width: 80px; }
+                                    Text { text: root.selected-game.save-path-display; color: Theme.text; font-size: 13px; horizontal-stretch: 1; wrap: word-wrap; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "进程名"; color: Theme.muted; font-size: 13px; width: 80px; }
+                                    Text { text: root.selected-game.process-names-text; color: Theme.text; font-size: 13px; horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "游戏程序"; color: Theme.muted; font-size: 13px; width: 80px; }
+                                    Text { text: root.selected-game.executable-path-text; color: Theme.text; font-size: 13px; horizontal-stretch: 1; wrap: word-wrap; }
+                                }
+                            }
+                        }
+
+                        // 时长统计卡片
+                        Rectangle {
+                            background: Theme.card-bg;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "游戏时长"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                                HorizontalLayout {
+                                    spacing: 20px;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "总时长 · 会话数"; color: Theme.muted; font-size: 12px; }
+                                        Text { text: root.selected-game.playtime-text; color: Theme.text; font-size: 18px; font-weight: 700; }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "第一次游戏"; color: Theme.muted; font-size: 12px; }
+                                        Text { text: root.selected-game.first-played-text; color: Theme.text; font-size: 13px; }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text { text: "最后一次游戏"; color: Theme.muted; font-size: 12px; }
+                                        Text { text: root.selected-game.last-played-text; color: Theme.text; font-size: 13px; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 最近会话
+                        Text { text: root.selected-sessions-hint; color: Theme.muted; font-size: 13px; }
+                        for s[idx] in root.recent-sessions : Rectangle {
+                            background: Theme.surface;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            height: 34px;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px;
+                                spacing: 12px;
+                                Text { text: s.start-display; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                                Text { text: "→"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                Text { text: s.end-display; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                Text { text: s.duration-display; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                                Text { text: s.reason-display; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.current-tab == 1 : Rectangle {
+        // ===== 版本历史 =====
+        x: 0; y: 46px;
+        width: root.width;
+        height: root.height - 72px;
+        background: Theme.window-bg;
+
+        HorizontalLayout {
+            padding: 14px;
+            spacing: 12px;
+
+            // 左栏：游戏选择 + 操作
+            Rectangle {
+                width: 300px;
+                background: Theme.sidebar-bg;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    Text { text: "选择游戏"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                    ComboBox {
+                        model: root.version-game-labels;
+                        current-index: root.selected-version-game-index;
+                        selected(value) => { root.version-game-changed(value); }
+                    }
+                    Button { text: "刷新列表"; clicked => { root.refresh-versions(); } }
+                    Button { text: "立即备份"; primary: true; height: 34px; clicked => { root.backup-now(); } }
+                    Text { text: root.versions-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+
+            // 右栏：版本列表
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.detail-bg;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    Text { text: "版本历史（" + root.versions.length + "）"; color: Theme.text; font-size: 15px; font-weight: 700; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "查看文件清单"; clicked => { root.view-manifest(); } }
+                        Button { text: "恢复到选中版本"; primary: true; clicked => { root.restore-version(); } }
+                    }
+
+                    if root.versions.length == 0 : Text {
+                        text: "暂无版本";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+                        for v[idx] in root.versions : TouchArea {
+                            height: 66px;
+                            clicked => {
+                                root.selected-version-index = idx;
+                                root.version-selected(idx);
+                            }
+                            Rectangle {
+                                background: root.selected-version-index == idx ? Theme.row-selected : Theme.surface;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: root.selected-version-index == idx ? Theme.accent : Theme.border;
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            background: Theme.hash-bg;
+                                            border-radius: 4px;
+                                            Text {
+                                                text: v.short-id;
+                                                color: Theme.hash-fg;
+                                                font-size: 12px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        Text { text: v.time-display; color: Theme.text; font-size: 13px; font-weight: 700; }
+                                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                                        Text { text: "设备 " + v.device-display + " · 父版本 " + v.parent-count-text; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                    }
+                                    Text { text: v.message == "" ? "（无说明）" : v.message; color: Theme.secondary; font-size: 12px; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.current-tab == 2 : Rectangle {
+        // ===== 同步状态 =====
+        x: 0; y: 46px;
+        width: root.width;
+        height: root.height - 72px;
+        background: Theme.window-bg;
+
+        ScrollView {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 12px;
+
+                // 扫描区
+                Rectangle {
+                    background: Theme.card-bg;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        Text { text: "同步扫描"; color: Theme.text; font-size: 16px; font-weight: 700; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ComboBox {
+                                model: root.sync-game-labels;
+                                current-index: root.selected-sync-game-index;
+                                selected(value) => { root.sync-game-changed(value); }
+                            }
+                            Button { text: "扫描远端"; primary: true; clicked => { root.scan-sync(); } }
+                            Button {
+                                text: "应用远端版本";
+                                enabled: root.sync-has-candidate;
+                                clicked => { root.apply-remote(); }
+                            }
+                            Button { text: "刷新冲突"; clicked => { root.refresh-conflicts(); } }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 4px; horizontal-stretch: 1;
+                                Text { text: "同步状态"; color: Theme.muted; font-size: 12px; }
+                                Text { text: root.sync-status-display; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            }
+                            VerticalLayout {
+                                spacing: 4px; horizontal-stretch: 1;
+                                Text { text: "本地目录状态"; color: Theme.muted; font-size: 12px; }
+                                Text { text: root.sync-local-state-display; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            }
+                            VerticalLayout {
+                                spacing: 4px; horizontal-stretch: 1;
+                                Text { text: "本地基线"; color: Theme.muted; font-size: 12px; }
+                                Text { text: root.sync-last-applied-display; color: Theme.text; font-size: 15px; font-weight: 700; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                spacing: 4px; horizontal-stretch: 1;
+                                Text { text: "远端 Heads"; color: Theme.muted; font-size: 12px; }
+                                Text { text: root.sync-heads-display; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                            }
+                            VerticalLayout {
+                                spacing: 4px; horizontal-stretch: 1;
+                                Text { text: "等待依赖文件"; color: Theme.muted; font-size: 12px; }
+                                Text { text: root.sync-waiting-display; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "建议自动应用："; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: root.sync-candidate-display; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        }
+
+                        if root.sync-report-message != "" : Rectangle {
+                            background: Theme.surface;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            VerticalLayout {
+                                padding: 10px;
+                                Text {
+                                    text: root.sync-report-message;
+                                    color: Theme.secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 冲突区
+                Rectangle {
+                    background: Theme.card-bg;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "冲突处理"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Text { text: root.conflict-summary; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                        }
+
+                        if !root.has-conflicts : Text {
+                            text: "当前没有未处理的冲突。";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+
+                        for c[idx] in root.conflicts : Rectangle {
+                            background: Theme.surface;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "冲突 " + c.game-display; color: Theme.text; font-size: 13px; font-weight: 700; }
+                                    Text { text: "本机 " + c.local-commit-display; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                                    Text { text: "远端 " + c.remote-commits-display; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                                    Text { text: c.created-display; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button { text: "保留本机"; primary: true; clicked => { root.conflict-keep-local(c.conflict-id); } }
+                                    Button { text: "使用云端"; clicked => { root.conflict-use-remote(c.conflict-id); } }
+                                    Button { text: "分别导出"; clicked => { root.conflict-keep-both(c.conflict-id); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.current-tab == 3 : Rectangle {
+        // ===== 设置 =====
+        x: 0; y: 46px;
+        width: root.width;
+        height: root.height - 72px;
+        background: Theme.window-bg;
+
+        ScrollView {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 12px;
+
+                // 仓库绑定
+                Rectangle {
+                    background: Theme.card-bg;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        Text { text: "同步仓库"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "当前绑定"; color: Theme.muted; font-size: 13px; width: 78px; vertical-alignment: center; }
+                            Text { text: root.bound-repo-path; color: Theme.text; font-size: 13px; horizontal-stretch: 1; wrap: word-wrap; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                text: root.repo-path-input;
+                                placeholder-text: "仓库目录（例如网盘同步盘下的 EverkeepVault）";
+                                edited(t) => { root.repo-path-input = t; }
+                            }
+                            Button { text: "浏览…"; clicked => { root.browse-repo(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button { text: "绑定仓库"; primary: true; clicked => { root.bind-repo(); } }
+                            Button { text: "迁移仓库到新目录…"; enabled: root.repo-bound; clicked => { root.migrate-repo(); } }
+                        }
+                    }
+                }
+
+                // 仓库统计 & 设备
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.card-bg;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "仓库统计"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "对象数"; color: Theme.muted; font-size: 13px; width: 78px; }
+                                Text { text: root.object-count-display; color: Theme.text; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "总大小"; color: Theme.muted; font-size: 13px; width: 78px; }
+                                Text { text: root.total-size-display; color: Theme.text; font-size: 13px; }
+                            }
+                            Button { text: "重新统计"; clicked => { root.refresh-stats(); } }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.card-bg;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "本机设备"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "设备 ID"; color: Theme.muted; font-size: 13px; width: 78px; }
+                                Text { text: root.device-id-short; color: Theme.text; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "设备名"; color: Theme.muted; font-size: 13px; width: 78px; }
+                                Text { text: root.device-name; color: Theme.text; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "创建时间"; color: Theme.muted; font-size: 13px; width: 78px; }
+                                Text { text: root.device-created-at; color: Theme.text; font-size: 13px; }
+                            }
+                            Button { text: "重新生成设备 ID…"; clicked => { root.regenerate-device-id(); } }
+                        }
+                    }
+                }
+
+                // 外观 & 启动
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.card-bg;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "外观"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                            ComboBox {
+                                model: root.theme-option-labels;
+                                current-index: root.selected-theme-index;
+                                selected(value) => { root.theme-changed(value); }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.card-bg;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "启动与更新"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                            CheckBox {
+                                text: "开机自动启动";
+                                checked <=> root.auto-start-enabled;
+                                toggled => { root.auto-start-changed(root.auto-start-enabled); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "检查更新"; clicked => { root.check-update(); } }
+                                Button { text: "打开发布页"; clicked => { root.open-release-page(); } }
+                            }
+                            Text { text: root.update-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                }
+
+                // 档案管理
+                Rectangle {
+                    background: Theme.card-bg;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        Text { text: "档案管理（同一台电脑多用户，各档案数据完全隔离）"; color: Theme.text; font-size: 16px; font-weight: 700; }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            // 当前档案头像
+                            if root.current-profile-has-avatar : Rectangle {
+                                width: 60px; height: 60px; border-radius: 30px; clip: true;
+                                background: Theme.sidebar-bg;
+                                Image { source: root.current-profile-avatar-image; width: 60px; height: 60px; }
+                            }
+                            if !root.current-profile-has-avatar : Rectangle {
+                                width: 60px; height: 60px; border-radius: 30px;
+                                background: Theme.accent;
+                                Text {
+                                    text: root.current-profile-initial;
+                                    color: Theme.accent-fg;
+                                    font-size: 26px; font-weight: 700;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                vertical-stretch: 1;
+                                spacing: 4px;
+                                Text { text: root.current-profile-name; color: Theme.text; font-size: 17px; font-weight: 700; }
+                                Text { text: root.current-profile-display; color: Theme.muted; font-size: 12px; }
+                            }
+                            Button { text: "更换头像…"; clicked => { root.change-avatar(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                text: root.rename-profile-name;
+                                placeholder-text: "当前档案名称";
+                                edited(t) => { root.rename-profile-name = t; }
+                            }
+                            Button { text: "重命名当前档案"; clicked => { root.rename-profile(); } }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                text: root.new-profile-name;
+                                placeholder-text: "新档案名称，例如：小明";
+                                edited(t) => { root.new-profile-name = t; }
+                            }
+                            Button { text: "新建档案"; primary: true; clicked => { root.add-profile(); } }
+                        }
+
+                        Text { text: "选择要切换到的档案（游戏运行中或存在未完成事务时将被拒绝）："; color: Theme.muted; font-size: 12px; }
+
+                        for p[idx] in root.profiles : Rectangle {
+                            background: p.is-current ? Theme.row-selected : Theme.surface;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: p.is-current ? Theme.accent : Theme.border;
+                            height: 46px;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 30px; height: 30px; border-radius: 15px;
+                                    background: p.is-current ? Theme.accent : Theme.sidebar-bg;
+                                    Text {
+                                        text: p.initial;
+                                        color: p.is-current ? Theme.accent-fg : Theme.text;
+                                        font-size: 14px; font-weight: 700;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                }
+                                Text { text: p.display-name; color: Theme.text; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                                if p.is-current : Text { text: "当前档案"; color: Theme.accent; font-size: 12px; vertical-alignment: center; }
+                                if !p.is-current : Button {
+                                    text: "切换到此档案…";
+                                    height: 28px;
+                                    clicked => { root.switch-profile(p.profile-id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ===== 对话框：添加 / 编辑游戏（遮罩） =====
+    if root.add-game-open : Rectangle {
+        x: 0; y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000aa;
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(520px, root.width - 40px);
+            height: min(560px, root.height - 40px);
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                Text { text: root.add-game-title; color: Theme.text; font-size: 18px; font-weight: 700; }
+                Text { text: root.add-game-mode-text; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+
+                if root.add-game-bind-from-repo : VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "仓库共享游戏"; color: Theme.secondary; font-size: 12px; }
+                    ComboBox {
+                        model: root.repo-game-labels;
+                        current-index: root.add-game-shared-index;
+                        selected(value) => { root.add-game-shared-changed(value); }
+                    }
+                }
+
+                Text { text: "游戏名称"; color: Theme.secondary; font-size: 12px; }
+                LineEdit {
+                    text: root.add-game-name;
+                    enabled: root.add-game-name-enabled;
+                    placeholder-text: "例如：艾尔登法环";
+                    edited(t) => { root.add-game-name = t; }
+                }
+
+                Text { text: "存档目录"; color: Theme.secondary; font-size: 12px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text: root.add-game-save-path;
+                        enabled: root.add-game-path-enabled;
+                        placeholder-text: "可留空，稍后在编辑中补填";
+                        edited(t) => { root.add-game-save-path = t; }
+                    }
+                    if root.add-game-path-browse-visible : Button { text: "浏览…"; clicked => { root.add-game-browse-path(); } }
+                }
+
+                Text { text: "进程名（逗号分隔，可自动识别）"; color: Theme.secondary; font-size: 12px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text: root.add-game-process-names;
+                        enabled: root.add-game-process-enabled;
+                        placeholder-text: "例如：eldenring.exe";
+                        edited(t) => { root.add-game-process-names = t; }
+                    }
+                    Button { text: "自动识别"; clicked => { root.add-game-detect-process(); } }
+                }
+
+                Text { text: "游戏程序（可选，用于启动游戏）"; color: Theme.secondary; font-size: 12px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text: root.add-game-exe-path;
+                        enabled: root.add-game-exe-enabled;
+                        placeholder-text: "游戏可执行文件完整路径";
+                        edited(t) => { root.add-game-exe-path = t; }
+                    }
+                    if root.add-game-exe-browse-visible : Button { text: "浏览…"; clicked => { root.add-game-browse-exe(); } }
+                }
+
+                if root.add-game-error != "" : Text {
+                    text: root.add-game-error;
+                    color: Theme.danger;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "取消"; clicked => { root.add-game-cancel(); } }
+                    Button { text: root.add-game-editing ? "保存" : "确定"; primary: true; clicked => { root.add-game-confirm(); } }
+                }
+            }
+        }
+    }
+
+    // ===== 对话框：挑选项 =====
+    if root.pick-open : Rectangle {
+        x: 0; y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000aa;
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(460px, root.width - 40px);
+            height: min(420px, root.height - 40px);
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                Text { text: root.pick-prompt; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for item[idx] in root.pick-items : TouchArea {
+                        height: 36px;
+                        clicked => { root.pick-selected-index = idx; }
+                        Rectangle {
+                            background: root.pick-selected-index == idx ? Theme.row-selected : Theme.surface;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: root.pick-selected-index == idx ? Theme.accent : Theme.border;
+                            Text {
+                                text: item;
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                x: 8px;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "取消"; clicked => { root.pick-cancel(); } }
+                    Button { text: "确定"; primary: true; clicked => { root.pick-confirm(root.pick-selected-index); } }
+                }
+            }
+        }
+    }
+
+    // ===== 对话框：Manifest 文件清单 =====
+    if root.manifest-open : Rectangle {
+        x: 0; y: 0;
+        width: root.width;
+        height: root.height;
+        background: #000000aa;
+
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            width: min(720px, root.width - 40px);
+            height: min(560px, root.height - 40px);
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.manifest-title; color: Theme.text; font-size: 17px; font-weight: 700; horizontal-stretch: 1; }
+                    Button { text: "关闭"; clicked => { root.manifest-close(); } }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                // 表头
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "相对路径"; color: Theme.muted; font-size: 12px; horizontal-stretch: 1; }
+                    Text { text: "大小"; color: Theme.muted; font-size: 12px; width: 80px; }
+                    Text { text: "SHA256（前 16 位）"; color: Theme.muted; font-size: 12px; width: 150px; }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for f[idx] in root.manifest-files : Rectangle {
+                        height: 32px;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-left: 4px;
+                            Text { text: f.path; color: Theme.text; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                            Text { text: f.size-display; color: Theme.secondary; font-size: 12px; width: 80px; vertical-alignment: center; }
+                            Rectangle {
+                                width: 150px;
+                                background: Theme.hash-bg;
+                                border-radius: 4px;
+                                Text { text: f.sha-display; color: Theme.hash-fg; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

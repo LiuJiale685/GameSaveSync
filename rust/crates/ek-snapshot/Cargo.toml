@@ -1,0 +1,21 @@
+﻿# Everkeep | By Jiale | Copyright (c) 2026 Jiale
+[package]
+name = "ek-snapshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ek-core.workspace = true
+ek-fs.workspace = true
+ek-storage.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

@@ -1,0 +1,36 @@
+// Everkeep | By Jiale | Copyright (c) 2026 Jiale
+
+// 全局主题与配色（Rust 侧通过 Theme.dark = true/false 切换浅/深色）。
+// 配色对照 .NET 的 LightTheme.xaml / DarkTheme.xaml。
+
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // 主色
+    out property <brush> window-bg: dark ? #202022 : #f3f3f3;
+    out property <brush> surface: dark ? #2a2a2a : #ffffff;
+    out property <brush> card-bg: dark ? #2a2a2a : #f7f7f7;
+    out property <brush> sidebar-bg: dark ? #1b1b1d : #efefef;
+    out property <brush> detail-bg: dark ? #232325 : #fafafa;
+    out property <brush> border: dark ? #3f3f46 : #dddddd;
+    out property <brush> text: dark ? #f0f0f0 : #000000;
+    out property <brush> secondary: dark ? #b4b4b4 : #555555;
+    out property <brush> muted: dark ? #9e9e9e : #808080;
+    out property <brush> accent: dark ? #4cc2ff : #0f6cbd;
+    out property <brush> accent-fg: dark ? #003a5d : #ffffff;
+    out property <brush> danger: dark ? #d13438 : #c42b1c;
+    out property <brush> danger-fg: #ffffff;
+    out property <brush> warning: dark ? #e8a33d : #b45309;
+    out property <brush> status-running: dark ? #6bcb77 : #2e7d32;
+    out property <brush> status-idle: dark ? #8a8a8a : #9e9e9e;
+    out property <brush> hash-bg: dark ? #3d3d3d : #ececec;
+    out property <brush> hash-fg: dark ? #d0d0d0 : #424242;
+    out property <brush> running-badge-bg: dark ? #1e3324 : #d9f0dc;
+    out property <brush> idle-badge-bg: dark ? #333333 : #ededed;
+    out property <brush> idle-badge-fg: dark ? #a0a0a0 : #616161;
+    out property <brush> row-hover: dark ? #3a3a3a : #eeeeee;
+    out property <brush> row-selected: dark ? #1f3a4d : #cce4f7;
+    out property <brush> hero-start: dark ? #1f3a4d : #cfe6f8;
+    out property <brush> hero-mid: dark ? #2a2a2a : #f2f5f8;
+    out property <brush> hero-end: dark ? #1b1b1d : #fafafa;
+}
