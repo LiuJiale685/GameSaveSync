@@ -344,7 +344,7 @@ export component MainWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for g[idx] in root.games : TouchArea {
-                            height: 62px;
+                            height: 74px;
                             clicked => {
                                 root.selected-game-index = idx;
                                 root.game-selected(idx);
@@ -374,19 +374,25 @@ export component MainWindow inherits Window {
 
                                     VerticalLayout {
                                         vertical-stretch: 1;
-                                        spacing: 3px;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 2px;
                                         Text {
                                             text: g.name;
                                             color: g.is-hidden ? Theme.muted : Theme.text;
                                             font-size: 14px;
                                             font-weight: 700;
                                             overflow: elide;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
                                         }
                                         Text {
                                             text: g.save-path-display;
                                             color: Theme.muted;
                                             font-size: 11px;
                                             overflow: elide;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
                                         }
                                         HorizontalLayout {
                                             spacing: 6px;
@@ -413,8 +419,8 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                 }
                                             }
-                                            Rectangle { horizontal-stretch: 1; background: transparent; }
-                                            Text { text: g.playtime-text; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                            Rectangle { horizontal-stretch: 1; min-width: 0px; background: transparent; }
+                                            Text { text: g.playtime-text; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; }
                                         }
                                     }
                                 }
@@ -460,8 +466,10 @@ export component MainWindow inherits Window {
                             }
                             VerticalLayout {
                                 vertical-stretch: 1;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
                                 spacing: 4px;
-                                Text { text: root.selected-game.name; color: Theme.text; font-size: 22px; font-weight: 700; }
+                                Text { text: root.selected-game.name; color: Theme.text; font-size: 22px; font-weight: 700; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Rectangle {
@@ -483,14 +491,16 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
-                                text: root.selected-game.launch-icon-text + " " + root.selected-game.launch-action-text;
+                                text: root.selected-game.launch-action-text;
                                 enabled: root.selected-game.can-toggle-launch;
                                 primary: true;
+                                horizontal-stretch: 1;
+                                height: 36px;
                                 clicked => { root.toggle-launch(); }
                             }
-                            Button { text: "编辑…"; enabled: root.selected-game.can-delete; clicked => { root.edit-game(); } }
-                            Button { text: root.selected-game.hide-action-text; clicked => { root.toggle-hide(); } }
-                            Button { text: "删除"; enabled: root.selected-game.can-delete; clicked => { root.delete-game(); } }
+                            Button { text: "编辑…"; enabled: root.selected-game.can-delete; horizontal-stretch: 1; height: 36px; clicked => { root.edit-game(); } }
+                            Button { text: root.selected-game.hide-action-text; horizontal-stretch: 1; height: 36px; clicked => { root.toggle-hide(); } }
+                            Button { text: "删除"; enabled: root.selected-game.can-delete; horizontal-stretch: 1; height: 36px; clicked => { root.delete-game(); } }
                         }
 
                         // 配置卡片

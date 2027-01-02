@@ -68,7 +68,7 @@ impl Default for UiState {
 /// 回调共享的全局上下文。
 pub struct AppInner {
     pub service: ek_sync::app_service::AppService,
-    pub monitor: GameProcessMonitor,
+    pub monitor: Arc<GameProcessMonitor>,
     pub recorder: Arc<ek_sync::play_session_recorder::PlaySessionRecorder>,
     pub guard: Option<ek_sync::single_instance::SingleInstanceGuard>,
     pub ui: slint::Weak<MainWindow>,
@@ -171,7 +171,7 @@ fn build_game_rows(app: &AppInner, show_hidden: bool) -> Vec<GameRowData> {
             has_no_save_path: !has_path,
             status_text: if is_running { "运行中" } else { "已停止" }.into(),
             launch_action_text: if is_running { "停止" } else { "启动" }.into(),
-            launch_icon_text: if is_running { "■" } else { "▶" }.into(),
+            launch_icon_text: if is_running { "停止" } else { "启动" }.into(),
             can_toggle_launch,
             can_delete: !is_running,
             hide_action_text: if game.is_hidden { "取消隐藏" } else { "隐藏" }.into(),
@@ -337,7 +337,7 @@ pub fn apply_ui(ui: &MainWindow, app: &mut AppInner) {
             has_no_save_path: true,
             status_text: "".into(),
             launch_action_text: "启动".into(),
-            launch_icon_text: "▶".into(),
+            launch_icon_text: "".into(),
             can_toggle_launch: false,
             can_delete: false,
             hide_action_text: "隐藏".into(),

@@ -156,6 +156,25 @@ fn run_application(
         show_message("Everkeep 启动失败", &format!("初始化服务失败：{err}"));
         return Ok(UiOutcome::Exit);
     }
+
+    // 会话同步专用服务：同样绑定仓库，供会话结束回调在后台线程独立使用，
+    // 避免与主服务（UI 线程持锁调用 refresh_states）争用同一把锁导致死锁。
+    let session_service = {
+        let mut svc = AppService::new(
+            db.clone(),
+            context_for_sessions,
+            Some((*store).clone()),
+            Arc::new(ek_sync::process::NoopProcessChecker),
+            None,
+        );
+        match svc.initialize(repo_path_opt.as_deref()) {
+            Ok(()) => Some(Arc::new(Mutex::new(svc))),
+            Err(err) => {
+                tracing::warn!("会话同步服务初始化失败（会话将不会发布）：{err}");
+                None
+            }
+        }
+    };
     if let Err(err) = service.recover_pending_restores() {
         tracing::warn!("恢复未完成恢复事务失败：{err}");
     }
@@ -216,26 +235,30 @@ fn run_application(
     state.selected_game_id = None;
     let shared: SharedApp = Arc::new(Mutex::new(AppInner {
         service,
-        monitor: GameProcessMonitor::new(),
+        monitor: Arc::new(GameProcessMonitor::new()),
         recorder: recorder.clone(),
         guard: Some(guard),
         ui: window.as_weak(),
         state,
     }));
 
-    // ---------- 会话结束回调：发布到共享仓库 ----------
-    // 回调在监控/记录器线程触发，只能持有数据库句柄，不能持有 UI 上下文。
-    {
-        let db_for_sessions = db.clone();
+    // ---------- 会话结束回调：经已绑定仓库的会话服务发布到仓库 ----------
+    // 回调在监控/记录器线程触发；不持有主服务锁，避免与 UI 线程互锁。
+    if let Some(session_service) = session_service {
+        let shared_ui = shared.clone();
         recorder.set_session_finished(Arc::new(move |game_id: &str| {
-            let service = AppService::new(
-                db_for_sessions.clone(),
-                context_for_sessions.clone(),
-                None,
-                Arc::new(ek_sync::process::NoopProcessChecker),
-                None,
-            );
-            let _ = service.sync_play_sessions(game_id, true);
+            if let Ok(service) = session_service.lock() {
+                service.sync_play_sessions(game_id, true);
+            }
+            // 切回 UI 线程刷新（统计/状态提示可能变化）。
+            let shared_inner = shared_ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Ok(mut app) = shared_inner.lock() {
+                    if let Some(ui) = app.ui.upgrade() {
+                        main_vm::apply_ui(&ui, &mut app);
+                    }
+                }
+            });
         }));
     }
 
@@ -257,10 +280,16 @@ fn run_application(
                             app.state.status_message = format!("自动备份失败：{err}");
                         }
                     }
-                    if let Some(ui) = app.ui.upgrade() {
-                        main_vm::apply_ui(&ui, &mut app);
-                    }
                 }
+                // 切回 UI 线程刷新界面，避免后台线程直接操作 Slint 组件。
+                let shared_ui = shared_cb.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Ok(mut app) = shared_ui.lock() {
+                        if let Some(ui) = app.ui.upgrade() {
+                            main_vm::apply_ui(&ui, &mut app);
+                        }
+                    }
+                });
             }),
             on_session_tick: {
                 let rec = recorder.clone();
@@ -418,15 +447,17 @@ fn run_application(
     window.run().map_err(|e| format!("运行主窗口失败：{e}"))?;
 
     // ---------- 退出收尾 ----------
-    let outcome = {
+    // 先在锁内取出共享句柄与结果，释放锁后再停止后台线程，
+    // 避免后台回调等待锁时与 join 形成死锁。
+    let (monitor, recorder, outcome, guard) = {
         let mut app = shared.lock().unwrap();
-        app.monitor.stop();
-        app.recorder.stop();
         let outcome = app.state.outcome.clone().unwrap_or(UiOutcome::Exit);
-        // 释放托盘与单实例锁
-        drop(app.guard.take());
-        outcome
+        let guard = app.guard.take();
+        (app.monitor.clone(), app.recorder.clone(), outcome, guard)
     };
+    monitor.stop();
+    recorder.stop();
+    drop(guard);
     drop(tray);
     Ok(outcome)
 }
